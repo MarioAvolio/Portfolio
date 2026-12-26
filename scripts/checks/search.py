@@ -18,7 +18,7 @@ SEARCH = """
 import asyncio, sys
 from agent_service.tools import McpTools
 tools = McpTools("http://tool-server:8000/mcp")
-print(asyncio.run(tools.call("search_documents", {"query": sys.argv[1]}, sys.argv[2])))
+print(asyncio.run(tools.call("search_documents", {"query": sys.argv[1]}, sys.stdin.read())))
 """
 
 
@@ -35,8 +35,11 @@ def search(query: str, user: str) -> dict[str, str]:
     """doc_id -> how it was found."""
     token = login(user)["Authorization"].split()[1]
     command = ["docker", "compose", "--env-file", ".env.example", "exec", "-T", "agent-service"]
-    command += [".venv/bin/python", "-c", SEARCH, query, token]
-    out = subprocess.run(command, cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    command += [".venv/bin/python", "-c", SEARCH, query]
+    # The token goes over stdin: a failed run reports its arguments.
+    out = subprocess.run(
+        command, cwd=ROOT, check=True, capture_output=True, text=True, input=token
+    ).stdout
     return {hit["doc_id"]: hit["via"] for hit in json.loads(out)}
 
 

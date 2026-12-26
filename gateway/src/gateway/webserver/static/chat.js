@@ -8,6 +8,7 @@ const ID_TOKEN_KEY = "demo_chat_id_token";
 const VERIFIER_KEY = "demo_chat_pkce_verifier";
 const STATE_KEY = "demo_chat_pkce_state";
 let pending = null;
+let sending = false;
 
 const els = {
   login: document.getElementById("login"),
@@ -72,9 +73,10 @@ function setToken(value) {
 function updateAuthUI() {
   const loggedIn = !!token();
   els.login.hidden = loggedIn;
-  els.logout.hidden = !loggedIn;
+  // An expired session still has an identity provider session to end.
+  els.logout.hidden = !loggedIn && !sessionStorage.getItem(ID_TOKEN_KEY);
   els.authStatus.textContent = loggedIn ? "Logged in." : "Not logged in.";
-  els.send.disabled = !loggedIn || els.message.value.length === 0;
+  els.send.disabled = sending || !loggedIn || els.message.value.length === 0;
   els.upload.disabled = !loggedIn || els.document.files.length === 0;
 }
 
@@ -211,6 +213,13 @@ function clearSensitive() {
   clearPanel(els.usageError);
 }
 
+function expireSession() {
+  setToken(null);
+  clearSensitive();
+  updateAuthUI();
+  els.authStatus.textContent = "Session expired - log in again.";
+}
+
 function serverError(body) {
   const error = body && body.error ? body.error : {};
   return { code: error.code || "error", message: error.message || String(body) };
@@ -335,6 +344,7 @@ function renderTrace(traceId) {
 }
 
 async function sendChat() {
+  if (sending) return;
   clearPanel(els.chatError);
   els.answer.textContent = "";
   els.tools.textContent = "";
@@ -351,34 +361,35 @@ async function sendChat() {
     pending = { key: crypto.randomUUID(), payload };
   }
 
+  sending = true;
+  updateAuthUI();
   try {
-    const response = await api("/api/chat", {
+    const { response, data } = await api("/api/chat", {
       method: "POST",
       headers: { "Idempotency-Key": pending.key },
       body,
     });
 
-    if (response.response.ok) {
+    // The key survives anything but a readable answer, so a retry cannot run twice.
+    if (response.ok && typeof data?.answer === "string") {
       pending = null;
-      const data = response.data || {};
       renderAnswer(data.answer);
       renderTools(data.tool_calls);
       renderUsage(data.usage);
       renderTrace(data.trace_id);
+    } else if (response.ok) {
+      errorPanel(els.chatError, "Request failed", "Incomplete response. Send again to retry safely.");
     } else {
-      const data = response.data || {};
-      if (response.response.status === 401) {
-        setToken(null);
-        updateAuthUI();
-        els.authStatus.textContent = "Session expired - log in again.";
-      }
-      if (!(response.response.status >= 500 || data.error?.code === "in_progress")) {
-        pending = null;
-      }
-      showError(els.chatError, response.data, response.response.status);
+      if (response.status === 401) expireSession();
+      // The server asks for a new key: this one can only ever fail again.
+      if (data?.error?.code === "request_failed") pending = null;
+      showError(els.chatError, data, response.status);
     }
   } catch (err) {
     errorPanel(els.chatError, "Request failed", "No response. Send again to retry safely.");
+  } finally {
+    sending = false;
+    updateAuthUI();
   }
 }
 
@@ -397,6 +408,7 @@ async function uploadDocument() {
   });
 
   if (!response.response.ok) {
+    if (response.response.status === 401) expireSession();
     showError(els.uploadError, response.data, response.response.status);
     return;
   }
@@ -411,9 +423,7 @@ async function loadUsage() {
 
   if (!response.response.ok) {
     if (response.response.status === 401) {
-      setToken(null);
-      updateAuthUI();
-      els.authStatus.textContent = "Session expired - log in again.";
+      expireSession();
     }
     showError(els.usageError, response.data, response.response.status);
     return;

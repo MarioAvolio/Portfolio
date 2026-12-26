@@ -42,7 +42,10 @@ let reply;
 global.fetch = async (path, options) => {
   if (options.headers["Idempotency-Key"]) keys.push(options.headers["Idempotency-Key"]);
   const { status, body } = reply();
-  return { ok: status < 300, status, json: async () => body };
+  return { ok: status < 300, status, json: async () => {
+    if (body === undefined) throw new SyntaxError("truncated");
+    return body;
+  } };
 };
 eval(fs.readFileSync(process.argv[1], "utf8"));
 
@@ -53,16 +56,29 @@ eval(fs.readFileSync(process.argv[1], "utf8"));
   assert(!el("chat-error").hidden, "a lost response is reported");
   reply = () => ({ status: 409, body: { error: { code: "in_progress", message: "wait" } } });
   await el("send").fire("click");
-  reply = () => ({ status: 200, body: { answer: "secret answer" } });
+  reply = () => ({ status: 200 });
   await el("send").fire("click");
+  assert(!el("chat-error").hidden, "a truncated response is reported");
+  reply = () => ({ status: 429, body: { error: { code: "rate_limited", message: "slow" } } });
+  await el("send").fire("click");
+  reply = () => ({ status: 200, body: { answer: "secret answer" } });
+  const first = el("send").fire("click");
+  assert(el("send").disabled, "no second send while one is in flight");
+  await el("send").fire("click");
+  await first;
+  assert.strictEqual(keys.length, 5);
   assert.strictEqual(new Set(keys).size, 1, "a retry reuses the pending key");
   await el("send").fire("click");
-  assert.notStrictEqual(keys[3], keys[0], "a new request gets a new key");
+  assert.notStrictEqual(keys[5], keys[0], "a new request gets a new key");
   reply = () => { throw new TypeError("network down"); };
   await el("send").fire("click");
   el("message").value = "other";
   await el("send").fire("click");
-  assert.notStrictEqual(keys[5], keys[4], "a changed message gets a new key");
+  assert.notStrictEqual(keys[7], keys[6], "a changed message gets a new key");
+  reply = () => ({ status: 409, body: { error: { code: "request_failed", message: "new key" } } });
+  await el("send").fire("click");
+  await el("send").fire("click");
+  assert.notStrictEqual(keys[9], keys[8], "a spent key is dropped");
 
   reply = () => ({ status: 200, body: { budget: { limit: 90, used: 7, reserved: 2 }, models: [] } });
   await el("usage-button").fire("click");
@@ -72,6 +88,13 @@ eval(fs.readFileSync(process.argv[1], "utf8"));
 
   reply = () => ({ status: 200, body: { answer: "secret answer" } });
   await el("send").fire("click");
+  reply = () => ({ status: 401, body: { error: { code: "unauthorized", message: "expired" } } });
+  await el("usage-button").fire("click");
+  for (const id of ["answer", "usage-view", "usage", "tools", "trace"]) {
+    assert.strictEqual(el(id).textContent, "", `${id} after expiry`);
+  }
+  assert.strictEqual(el("message").value, "");
+  assert(!el("logout").hidden, "sign out stays available");
   await el("logout").fire("click");
   const url = new URL(window.location.href);
   assert.strictEqual(url.pathname, "/realms/demo/protocol/openid-connect/logout");
