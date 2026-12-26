@@ -1,1 +1,26 @@
-services: {}
+services:
+  tool-server:
+    build:
+      context: ../..
+      dockerfile: services/tool-server/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://tools:${SERVICE_DB_PASSWORD:?}@postgres:5432/platform
+      PLATFORM_API_URL: http://platform-api:8000
+      OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
+      OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on:
+      postgres:
+        condition: service_healthy
+      platform-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ping', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 256m
+
+networks:
+  default:
+    internal: ${OFFLINE:-false}

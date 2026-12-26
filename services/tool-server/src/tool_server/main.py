@@ -1,0 +1,97 @@
+"""MCP server (streamable HTTP) exposing the team-scoped tools."""
+
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+import asyncpg
+import httpx
+from fastapi import FastAPI, Request, Response
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from platform_common import telemetry
+from platform_common.auth import AuthSettings, Verifier, bearer_token, check_scope
+from platform_common.errors import ApiError, error_response, install_error_handlers
+
+from tool_server.search import PgSearch
+
+TeamOf = Callable[[str], Awaitable[str]]
+
+
+def platform_team_of(base_url: str) -> TeamOf:
+    """Asks platform-api which team the token's subject belongs to."""
+
+    async def team_of(token: str) -> str:
+        try:
+            async with httpx.AsyncClient(base_url=base_url, timeout=10) as client:
+                response = await client.get(
+                    "/internal/whoami", headers={"Authorization": f"Bearer {token}"}
+                )
+        except httpx.HTTPError as exc:
+            raise ApiError(503, "platform_unavailable", "Platform API unreachable.") from exc
+        if response.status_code != 200:
+            raise ApiError(403, "forbidden", "Caller has no team.")
+        return response.json()["team_id"]
+
+    return team_of
+
+
+def create_app(verifier: Any = None, backend: Any = None, team_of: TeamOf | None = None) -> FastAPI:
+    """Builds the app; dependencies are injectable for tests."""
+    checker = verifier or Verifier(AuthSettings.from_env())
+    resolve = team_of or platform_team_of(os.environ["PLATFORM_API_URL"])
+    state: dict[str, Any] = {"backend": backend}
+    mcp = FastMCP(
+        "tools",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["tool-server:*", "127.0.0.1:*", "localhost:*"],
+        ),
+    )
+
+    @mcp.tool()
+    async def search_documents(query: str, ctx: Context) -> list[dict[str, Any]]:
+        """Search your team's documents and return the best matching passages."""
+        request = ctx.request_context.request
+        assert request is not None  # nosec B101
+        team_id = await resolve(request.state.principal.token)
+        return await state["backend"].search(team_id, query[:2000])
+
+    mcp_app = mcp.streamable_http_app()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async with mcp.session_manager.run():
+            if state["backend"] is not None:
+                yield
+                return
+            async with asyncpg.create_pool(os.environ["DATABASE_URL"], command_timeout=10) as pool:
+                state["backend"] = PgSearch(pool)
+                yield
+
+    app = FastAPI(title="tool-server", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def _authenticate(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.url.path == "/mcp":
+            try:
+                token = bearer_token(request.headers.get("Authorization"))
+                request.state.principal = check_scope(checker.verify(token), "chat:use")
+            except ApiError as exc:
+                return error_response(request, exc.status, exc.code, exc.message)
+        return await call_next(request)
+
+    install_error_handlers(app)
+    telemetry.setup("tool-server", app)
+
+    @app.get("/ping")
+    async def ping() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.mount("/", mcp_app)
+    return app
