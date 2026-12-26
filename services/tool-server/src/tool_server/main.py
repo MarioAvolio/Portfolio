@@ -1,8 +1,9 @@
 """MCP server (streamable HTTP) exposing the team-scoped tools."""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import asyncpg
@@ -13,8 +14,10 @@ from mcp.server.transport_security import TransportSecuritySettings
 from platform_common import telemetry
 from platform_common.auth import AuthSettings, Verifier, bearer_token, check_scope
 from platform_common.errors import ApiError, error_response, install_error_handlers
+from platform_common.events import OUTBOX_SQL, relay
 from platform_common.graph import graph_store
 
+from tool_server.mail import Members, Outbox, pg_outbox, platform_members, send
 from tool_server.search import PgSearch
 
 TeamOf = Callable[[str], Awaitable[str]]
@@ -38,11 +41,18 @@ def platform_team_of(base_url: str) -> TeamOf:
     return team_of
 
 
-def create_app(verifier: Any = None, backend: Any = None, team_of: TeamOf | None = None) -> FastAPI:
+def create_app(
+    verifier: Any = None,
+    backend: Any = None,
+    team_of: TeamOf | None = None,
+    members: Members | None = None,
+    outbox: Outbox | None = None,
+) -> FastAPI:
     """Builds the app; dependencies are injectable for tests."""
     checker = verifier or Verifier(AuthSettings.from_env())
     resolve = team_of or platform_team_of(os.environ["PLATFORM_API_URL"])
-    state: dict[str, Any] = {"backend": backend}
+    colleagues = members or platform_members(os.environ.get("PLATFORM_API_URL", ""))
+    state: dict[str, Any] = {"backend": backend, "outbox": outbox}
     mcp = FastMCP(
         "tools",
         stateless_http=True,
@@ -61,6 +71,15 @@ def create_app(verifier: Any = None, backend: Any = None, team_of: TeamOf | None
         team_id = await resolve(request.state.principal.token)
         return await state["backend"].search(team_id, query[:2000])
 
+    @mcp.tool()
+    async def send_email(to: list[str], subject: str, body: str, ctx: Context) -> str:
+        """Send an email to members of your own team."""
+        request = ctx.request_context.request
+        assert request is not None  # nosec B101
+        token = request.state.principal.token
+        team_id, allowed = await resolve(token), await colleagues(token)
+        return await send(state["outbox"], team_id, allowed, to, subject, body)
+
     mcp_app = mcp.streamable_http_app()
 
     @asynccontextmanager
@@ -71,7 +90,17 @@ def create_app(verifier: Any = None, backend: Any = None, team_of: TeamOf | None
                 return
             async with asyncpg.create_pool(os.environ["DATABASE_URL"], command_timeout=10) as pool:
                 state["backend"] = PgSearch(pool, graph_store(pool))
-                yield
+                state["outbox"] = state["outbox"] or pg_outbox(pool)
+                await pool.execute(OUTBOX_SQL)
+                amqp = os.environ.get("AMQP_URL")
+                task = asyncio.create_task(relay(pool, amqp)) if amqp else None
+                try:
+                    yield
+                finally:
+                    if task:
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
 
     app = FastAPI(title="tool-server", lifespan=lifespan)
 

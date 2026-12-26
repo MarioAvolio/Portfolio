@@ -124,6 +124,11 @@ def create_app(dsn: str | None = None, verifier: Any = None, blobs: Any = None) 
         user = app.state.verifier.verify(bearer_token(request.headers.get("Authorization")))
         return await store.whoami(user.sub)
 
+    @app.get("/internal/team")
+    async def team(request: Request, store: Db) -> dict[str, list[str]]:
+        user = app.state.verifier.verify(bearer_token(request.headers.get("Authorization")))
+        return {"emails": await store.team_emails(check_scope(user, "chat:use").sub)}
+
     @app.post("/internal/reservations", status_code=201)
     async def reserve(body: ReservationRequest, user: Owner, store: Db) -> dict[str, Any]:
         return await store.reserve(

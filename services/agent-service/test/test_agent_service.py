@@ -276,3 +276,33 @@ def test_a_refused_reservation_leaves_the_key_usable() -> None:
     assert keyed(client).status_code == 429
     platform.status = 201
     assert keyed(client).status_code == 200
+
+
+class MailTools(FakeTools):
+    async def list(self, token: str) -> list[ToolSpec]:
+        schema = {"type": "object", "properties": {"to": {"type": "array"}}}
+        return [*await super().list(token), ToolSpec("send_email", "Send.", schema)]
+
+    async def call(self, name: str, args: dict, token: str) -> str:
+        self.calls.append((name, args, token))
+        return "[Email queued for alice@example.test.]"
+
+
+def test_an_email_request_uses_the_email_tool() -> None:
+    tools = MailTools()
+    response = chat(
+        build(FakePlatform(), tools), message="send email to alice@example.test: ship it"
+    )
+    assert response.json()["answer"] == "Email queued for alice@example.test."
+    assert [(c[0], c[1]["body"]) for c in tools.calls] == [("send_email", "ship it")]
+
+
+def test_a_tool_failure_after_a_model_call_charges_it_and_frees_the_rest() -> None:
+    class Broken(FakeTools):
+        async def call(self, name: str, args: dict, token: str) -> str:
+            raise ApiError(503, "service_unavailable", "Tool server unreachable.")
+
+    platform = FakePlatform()
+    assert chat(build(platform, Broken())).status_code == 503
+    assert platform.paths()[-1] == "/internal/reservations/r1/commit"
+    assert platform.seen[-1][1]["input_tokens"] > 0

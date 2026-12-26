@@ -1,11 +1,15 @@
-"""Deterministic OpenAI-compatible model: search first, then answer from the result."""
+"""Deterministic OpenAI-compatible model: one tool call, then an answer from its result."""
 
 import json
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request
 
 fake_app = FastAPI()
+
+# "send email to <address>: <text>" is the one request that is not a search.
+EMAIL = re.compile(r"send (?:an )?email to (\S+@[^\s:]+)\s*:?\s*(.*)", re.IGNORECASE | re.DOTALL)
 
 
 def _text(content: Any) -> str:
@@ -18,9 +22,16 @@ def _reply(body: dict[str, Any]) -> dict[str, Any]:
     messages = body.get("messages", [])
     last = messages[-1] if messages else {}
     tools = [t["function"]["name"] for t in body.get("tools", [])]
-    if last.get("role") == "user" and "search_documents" in tools:
+    wanted = EMAIL.search(_text(last.get("content"))) if last.get("role") == "user" else None
+    if wanted and "send_email" in tools:
+        email = {"to": [wanted[1]], "subject": "Message from chat", "body": wanted[2] or "-"}
+        call = {"name": "send_email", "arguments": json.dumps(email)}
+    elif last.get("role") == "user" and "search_documents" in tools:
         arguments = json.dumps({"query": _text(last.get("content"))})
         call = {"name": "search_documents", "arguments": arguments}
+    else:
+        call = None
+    if call:
         return {
             "role": "assistant",
             "content": None,
@@ -28,6 +39,9 @@ def _reply(body: dict[str, Any]) -> dict[str, Any]:
         }
     if last.get("role") != "tool":
         return {"role": "assistant", "content": f"Demo answer: {_text(last.get('content'))}"}
+    previous = messages[-2].get("tool_calls") or [{}]
+    if previous[0].get("function", {}).get("name") == "send_email":
+        return {"role": "assistant", "content": _text(last.get("content")).strip("[]")}
     try:
         hits = json.loads(_text(last.get("content")))
         answer = f"From your team documents: {hits[0]['content']}"

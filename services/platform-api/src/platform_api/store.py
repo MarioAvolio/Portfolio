@@ -53,6 +53,14 @@ class Store:
     def pool(self) -> asyncpg.Pool:
         return self._pool
 
+    async def team_emails(self, user_id: str) -> list[str]:
+        """Addresses of the caller's own team: the only ones the tools may write to."""
+        who = await self.whoami(user_id)
+        rows = await self._pool.fetch(
+            "SELECT email FROM app_user WHERE team_id::text = $1 ORDER BY email", who["team_id"]
+        )
+        return [r["email"] for r in rows]
+
     async def add_document(self, user_id: str, doc_id: str, blob_key: str) -> None:
         """Queues ingestion for the uploader's team and records who did it."""
         who = await self.whoami(user_id)

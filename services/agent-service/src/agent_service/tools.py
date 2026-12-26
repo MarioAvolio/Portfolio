@@ -52,8 +52,11 @@ class McpTools:
 
     async def call(self, name: str, args: dict[str, Any], token: str) -> str:
         """Returns the result as a JSON array string, or an error text for the model."""
-        async with self._session(token) as session:
-            result = await session.call_tool(name, args)
+        try:
+            async with self._session(token) as session:
+                result = await session.call_tool(name, args)
+        except Exception as exc:
+            raise ApiError(503, "service_unavailable", "Tool server unreachable.") from exc
         texts = [c.text for c in result.content if c.type == "text"]
         if result.isError:
             return "Tool failed: " + " ".join(texts)

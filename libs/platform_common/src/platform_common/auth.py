@@ -11,6 +11,10 @@ from fastapi import Request
 from platform_common.errors import ApiError
 
 
+# Container clocks step (seen in a local VM); a token must not look as if from the future.
+CLOCK_SKEW_SECONDS = 10
+
+
 @dataclass(frozen=True)
 class AuthSettings:
     """Where tokens come from and who they are meant for."""
@@ -55,6 +59,7 @@ class Verifier:
                 algorithms=["RS256"],
                 audience=self.settings.audience,
                 issuer=self.settings.issuer,
+                leeway=CLOCK_SKEW_SECONDS,
                 options={"require": ["exp", "iss", "aud", "sub"]},
             )
         except jwt.PyJWKClientConnectionError as exc:

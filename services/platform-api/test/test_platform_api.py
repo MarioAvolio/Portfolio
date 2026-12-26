@@ -305,3 +305,10 @@ def test_upload_stores_the_file_and_queues_ingestion_once(tmp_path: Path) -> Non
     assert [(r["type"], r["team_id"]) for r in rows] == [("document.ingest.requested", TEAM)]
     key = json.loads(rows[0]["payload"])["blob_key"]
     assert blobs.get(key) == b"[[Atlas]] notes"
+
+
+@needs_db
+def test_team_lists_only_the_callers_colleagues(client: TestClient) -> None:
+    reply = client.get("/internal/team", headers={"Authorization": f"Bearer {BOB}|chat:use"})
+    assert reply.json() == {"emails": ["bob@example.test"]}
+    assert client.get("/internal/team", headers=READER).status_code == 403

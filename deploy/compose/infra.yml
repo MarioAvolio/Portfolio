@@ -27,7 +27,8 @@ services:
       RABBITMQ_DEFAULT_USER: platform
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      # As the broker's user: a probe run as root can create the Erlang cookie first and lock it.
+      test: ["CMD", "su-exec", "rabbitmq", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 10s
       timeout: 10s
       retries: 20

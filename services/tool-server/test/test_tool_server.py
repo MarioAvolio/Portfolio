@@ -73,7 +73,7 @@ def test_requires_a_token_and_the_chat_scope(client: TestClient, backend: FakeSe
 
 def test_lists_the_tool_without_any_identity_argument(client: TestClient) -> None:
     tools = rpc(client, "tools/list", {}, "alice|chat:use").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == ["search_documents"]
+    assert [t["name"] for t in tools] == ["search_documents", "send_email"]
     assert list(tools[0]["inputSchema"]["properties"]) == ["query"]
 
 
@@ -142,3 +142,34 @@ def test_real_backend_is_wired_at_startup(monkeypatch: pytest.MonkeyPatch) -> No
     with TestClient(app, base_url="http://tool-server:8000") as client:
         response = rpc(client, "tools/call", CALL, "bob|chat:use")
     assert response.json()["result"]["isError"] is False
+
+
+@pytest.mark.parametrize(
+    ("to", "queued"),
+    [(["alice@example.test"], 1), (["alice@example.test", "bob@example.test"], 0), ([], 0)],
+)
+def test_email_goes_only_to_the_callers_team(to: list[str], queued: int) -> None:
+    sent: list[tuple[str, dict]] = []
+
+    async def outbox(team_id: str, payload: dict) -> str:
+        sent.append((team_id, payload))
+        return "e1"
+
+    async def members(_: str) -> list[str]:
+        return ["alice@example.test"]
+
+    app = create_app(
+        verifier=FakeVerifier(),
+        backend=FakeSearch(),
+        team_of=team_of,
+        members=members,
+        outbox=outbox,
+    )
+    arguments = {"to": to, "subject": "Hi\nBcc: x@evil.test", "body": "text"}
+    with TestClient(app, base_url="http://tool-server:8000") as client:
+        call = {"name": "send_email", "arguments": arguments}
+        result = rpc(client, "tools/call", call, "alice|chat:use").json()["result"]
+    assert (len(sent), result["isError"]) == (queued, not queued)
+    if queued:
+        assert sent[0][0] == "team-a"
+        assert sent[0][1]["subject"] == "Hi Bcc: x@evil.test"

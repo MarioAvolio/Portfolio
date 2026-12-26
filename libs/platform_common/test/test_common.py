@@ -64,7 +64,7 @@ def test_valid_token(client: TestClient) -> None:
         None,
         "garbage",
         token(OTHER),
-        token(exp=int(time.time()) - 5),
+        token(exp=int(time.time()) - 30),
         token(exp=None),
         token(aud="other"),
         token(iss="http://evil.test"),
