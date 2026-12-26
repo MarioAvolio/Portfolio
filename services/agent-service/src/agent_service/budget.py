@@ -60,8 +60,13 @@ class BudgetTransport(httpx.AsyncBaseTransport):
             await response.aread()
             if response.status_code == 200:
                 usage = response.json()["usage"]
-                used = (usage["prompt_tokens"], usage["completion_tokens"])
+                counts = (usage.get("prompt_tokens"), usage.get("completion_tokens"))
+                if all(isinstance(n, int) and n >= 0 for n in counts):
+                    used = counts
         finally:
             meter.input_tokens += used[0]
             meter.output_tokens += used[1]
         return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()

@@ -174,3 +174,21 @@ async def test_unknown_outcome_is_charged_at_the_bound() -> None:
         with pytest.raises(httpx.ReadTimeout):
             await http.post("/v1/chat/completions", json={"messages": []})
     assert meter.output_tokens == 7 and meter.input_tokens > 512
+
+
+@pytest.mark.parametrize("bad", [None, -5, "7"])
+async def test_malformed_usage_keeps_the_bound_and_closing_reaches_inner(bad: object) -> None:
+    closed: list[bool] = []
+
+    class Inner(httpx.MockTransport):
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    usage = {"usage": {"prompt_tokens": bad, "completion_tokens": 1}}
+    meter = Meter(reserved=10**9, input_rate=1, output_rate=1, max_output=7)
+    inner = Inner(lambda _: httpx.Response(200, json=usage))
+    transport = BudgetTransport(meter, inner)
+    async with httpx.AsyncClient(transport=transport, base_url="http://llm") as http:
+        await http.post("/v1/chat/completions", json={"messages": []})
+    assert meter.output_tokens == 7 and meter.input_tokens > 512
+    assert closed == [True]

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS reservation (
   model text NOT NULL, max_input_tokens int NOT NULL, max_output_tokens int NOT NULL,
   amount bigint NOT NULL, input_rate bigint NOT NULL, output_rate bigint NOT NULL,
   month date NOT NULL, expires_at timestamptz NOT NULL, state text NOT NULL DEFAULT 'held',
+  team_id uuid NOT NULL, bu_id uuid NOT NULL,  -- membership when the hold was taken
   UNIQUE (user_id, idempotency_key));
 CREATE TABLE IF NOT EXISTS ledger (
   reservation_id uuid PRIMARY KEY REFERENCES reservation, user_id uuid NOT NULL,

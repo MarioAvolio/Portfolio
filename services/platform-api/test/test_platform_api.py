@@ -162,3 +162,17 @@ def test_parallel_reserves_never_pass_the_limit(client: TestClient) -> None:
     assert client.portal is not None
     assert client.portal.call(hammer) == 10
     assert ("team", 0, amount * 10) in counters()
+
+
+@needs_db
+def test_settlement_uses_the_membership_held_at_reserve_time(client: TestClient) -> None:
+    rid = reserve(client, body()).json()["reservation_id"]
+    sql(
+        "UPDATE platform.app_user SET team_id = $1 WHERE id = $2",
+        uuid.UUID("00000000-0000-4000-9000-000000000002"),
+        uuid.UUID(ALICE),
+    )
+    assert (
+        client.post(f"/internal/reservations/{rid}/release", headers=headers()).status_code == 204
+    )
+    assert counters() == [("bu", 0, 0), ("team", 0, 0), ("user", 0, 0)]

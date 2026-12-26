@@ -69,7 +69,7 @@ class Store:
             month = now.date().replace(day=1)
             # A concurrent insert of the same key blocks here until the winner finishes.
             row = await conn.fetchrow(
-                "INSERT INTO reservation VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) "
+                "INSERT INTO reservation VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'held',$12,$13) "
                 "ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING *",
                 uuid.uuid4(),
                 uuid.UUID(user_id),
@@ -82,6 +82,8 @@ class Store:
                 price["output_rate"],
                 month,
                 now + dt.timedelta(seconds=TTL_SECONDS),
+                uuid.UUID(who["team_id"]),
+                uuid.UUID(who["bu_id"]),
             )
             if row is None:
                 row = await conn.fetchrow(
@@ -124,7 +126,6 @@ class Store:
         self, user_id: str, reservation_id: str, input_tokens: int, output_tokens: int
     ) -> dict[str, int]:
         """Turns a hold into a ledger row; repeating it returns the same row."""
-        who = await self.whoami(user_id)
         async with self._pool.acquire() as conn, conn.transaction():
             held = await self._close(conn, user_id, reservation_id, "committed")
             if held is None:
@@ -149,23 +150,22 @@ class Store:
                 "input_tokens, output_tokens, cost) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
                 held["id"],
                 held["user_id"],
-                uuid.UUID(who["team_id"]),
-                uuid.UUID(who["bu_id"]),
+                held["team_id"],
+                held["bu_id"],
                 held["model"],
                 input_tokens,
                 output_tokens,
                 charged,
             )
-            await self._move(conn, who, held, used=charged)
+            await self._move(conn, held, used=charged)
             return {"input_tokens": input_tokens, "output_tokens": output_tokens, "cost": charged}
 
     async def release(self, user_id: str, reservation_id: str) -> None:
         """Frees a hold; safe to repeat."""
-        who = await self.whoami(user_id)
         async with self._pool.acquire() as conn, conn.transaction():
             held = await self._close(conn, user_id, reservation_id, "released")
             if held is not None:
-                await self._move(conn, who, held, used=0)
+                await self._move(conn, held, used=0)
 
     async def _close(self, conn: Any, user_id: str, reservation_id: str, state: str) -> Any | None:
         """Moves a held reservation of this user to a terminal state (one winner)."""
@@ -186,17 +186,13 @@ class Store:
             raise ApiError(404, "not_found", "No such reservation.")
         return row
 
-    async def _move(self, conn: Any, who: dict[str, str], held: Any, used: int) -> None:
-        for scope, scope_id in (
-            ("bu", who["bu_id"]),
-            ("team", who["team_id"]),
-            ("user", who["user_id"]),
-        ):
+    async def _move(self, conn: Any, held: Any, used: int) -> None:
+        for scope, column in (("bu", "bu_id"), ("team", "team_id"), ("user", "user_id")):
             await conn.execute(
                 "UPDATE counter SET reserved = reserved - $4, used = used + $5 "
                 "WHERE scope = $1 AND scope_id = $2 AND month = $3",
                 scope,
-                uuid.UUID(scope_id),
+                held[column],
                 held["month"],
                 held["amount"],
                 used,
