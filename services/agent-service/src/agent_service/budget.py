@@ -5,7 +5,7 @@ import json
 import httpx
 
 OVERHEAD = 512
-MAX_CALLS = 4
+MAX_CALLS = 10
 
 
 def cost(input_tokens: int, output_tokens: int, input_rate: int, output_rate: int) -> int:
@@ -20,9 +20,17 @@ class BudgetExhausted(Exception):
 class Meter:
     """What one turn may spend and what it has spent."""
 
-    def __init__(self, reserved: int, input_rate: int, output_rate: int, max_output: int) -> None:
+    def __init__(
+        self,
+        reserved: int,
+        input_rate: int,
+        output_rate: int,
+        max_output: int,
+        max_input: int | None = None,
+    ) -> None:
         self.reserved, self.max_output = reserved, max_output
         self.input_rate, self.output_rate = input_rate, output_rate
+        self.max_input = max_input
         self.input_tokens = self.output_tokens = self.calls = 0
         self.refused = False
 
@@ -37,6 +45,7 @@ class BudgetTransport(httpx.AsyncBaseTransport):
         meter = self._meter
         body = json.loads(await request.aread())
         body.pop("max_completion_tokens", None)
+        body.pop("n", None)
         body["max_tokens"] = meter.max_output
         content = json.dumps(body).encode()
         # A token is at least one byte, so the request size bounds the input tokens.
@@ -47,7 +56,11 @@ class BudgetTransport(httpx.AsyncBaseTransport):
             meter.input_rate,
             meter.output_rate,
         )
-        if meter.calls >= MAX_CALLS or worst > meter.reserved:
+        if (
+            meter.calls >= MAX_CALLS
+            or worst > meter.reserved
+            or (meter.max_input is not None and meter.input_tokens + bound > meter.max_input)
+        ):
             meter.refused = True
             raise BudgetExhausted("turn budget exhausted")
         meter.calls += 1

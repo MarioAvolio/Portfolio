@@ -11,7 +11,7 @@ from platform_common.auth import Principal
 from platform_common.errors import ApiError
 
 from agent_service import graph, maf
-from agent_service.budget import BudgetTransport, Meter, cost
+from agent_service.budget import MAX_CALLS, BudgetTransport, Meter, cost
 from agent_service.chats import Chat
 from agent_service.fake_llm import fake_app
 from agent_service.main import create_app
@@ -185,17 +185,17 @@ def test_too_small_reservation_never_reaches_the_model() -> None:
     assert platform.paths()[-1] == "/internal/reservations/r1/release"
 
 
-async def test_transport_forces_max_tokens_and_stops_at_four_calls() -> None:
+async def test_transport_forces_max_tokens_and_stops_at_max_calls() -> None:
     meter = Meter(reserved=10**9, input_rate=1, output_rate=1, max_output=3)
     transport = BudgetTransport(meter, httpx.ASGITransport(app=fake_app))
     async with httpx.AsyncClient(transport=transport, base_url="http://llm") as http:
         body = {"messages": [{"role": "user", "content": "one two three four five"}]}
-        for _ in range(4):
+        for _ in range(MAX_CALLS):
             reply = await http.post("/v1/chat/completions", json=body | {"max_tokens": 999})
             assert reply.json()["usage"]["completion_tokens"] <= 3
         with pytest.raises(Exception, match="budget"):
             await http.post("/v1/chat/completions", json=body)
-    assert meter.calls == 4 and meter.refused
+    assert meter.calls == MAX_CALLS and meter.refused
 
 
 async def test_unknown_outcome_is_charged_at_the_bound() -> None:
