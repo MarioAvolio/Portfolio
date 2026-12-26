@@ -12,7 +12,7 @@ fake_app = FastAPI()
 EMAIL = re.compile(r"send (?:an )?email to (\S+@[^\s:]+)\s*:?\s*(.*)", re.IGNORECASE | re.DOTALL)
 GUIDELINES = "Guidelines: answer only from the evidence and cite each id in square brackets."
 ROLE = re.compile(r"^ROLE: (router|researcher|knowledge|writer|reviewer)\b", re.MULTILINE)
-CONTEXT = re.compile(r"^CONTEXT:\s*(.*)", re.MULTILINE)
+CONTEXT = re.compile(r"^CONTEXT:\s*(.*)", re.MULTILINE | re.DOTALL)
 EVIDENCE = re.compile(r"^\[([\w.-]+)\] (.+)$", re.MULTILINE)
 DOC_ID = re.compile(r'doc_id\\*"\s*:\s*\\*"([\w.-]+)')
 
@@ -49,7 +49,7 @@ def _role_reply(messages: list[dict[str, Any]], tools: list[str]) -> dict[str, A
             "email"
             if EMAIL.search(last_user)
             else "author"
-            if re.search(r"\b(mario|avolio|author)\b", last_user, re.I)
+            if re.search(r"\b(mario|avolio|author)\b", last_user, re.IGNORECASE)
             else "team"
         )
         return {"role": "assistant", "content": json.dumps({"route": route})}
@@ -83,7 +83,10 @@ def _role_reply(messages: list[dict[str, Any]], tools: list[str]) -> dict[str, A
                 match = CONTEXT.search(_text(msg.get("content")))
                 if match:
                     words = match.group(1).split()[:60]
-                    return {"role": "assistant", "content": "From the profile: " + " ".join(words)}
+                    return {
+                        "role": "assistant",
+                        "content": "From the documents: " + " ".join(words),
+                    }
         return {"role": "assistant", "content": GUIDELINES}
     if role == "writer":
         matches = EVIDENCE.findall(last_user)

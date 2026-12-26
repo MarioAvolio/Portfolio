@@ -110,7 +110,7 @@ def test_researcher(client: TestClient) -> None:
 
 def test_knowledge(client: TestClient) -> None:
     message = _message(client, _knowledge_body("Alice likes coffee and tea."))
-    assert message["content"] == "From the profile: Alice likes coffee and tea."
+    assert message["content"] == "From the documents: Alice likes coffee and tea."
 
     message = _message(client, _knowledge_body(None))
     assert message["content"] == GUIDELINES
