@@ -50,3 +50,32 @@ jobs:
         run: bandit -c pyproject.toml -r src/
       - name: Probe tests
         run: pytest -q
+
+  # The platform services: locked sync and the same gates as the gateway. Tests that need
+  # Postgres run here; broker and graph tests skip and run locally.
+  platform-services:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        project: [libs/platform_common, services/platform-api, services/agent-service, services/tool-server, services/worker]
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1" --health-interval 3s --health-retries 30
+    defaults:
+      run:
+        working-directory: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run pytest -q
+        env:
+          TEST_DB_DSN: postgresql://postgres:ci-only@127.0.0.1:5432/postgres

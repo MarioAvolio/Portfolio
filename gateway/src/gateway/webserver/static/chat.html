@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chat — Portfolio Hub</title>
+  <link rel="stylesheet" href="chat.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header>
+    <h1>Chat</h1>
+    <p><a href="http://127.0.0.1:8025/">Mailpit</a></p>
+  </header>
+  <main id="main">
+    <section id="auth">
+      <h2>Account</h2>
+      <button id="login">Log in</button>
+      <button id="logout" hidden>Log out</button>
+      <p id="auth-status"></p>
+    </section>
+
+    <section id="chat">
+      <h2>Chat</h2>
+      <div class="field">
+        <label for="message">Message</label>
+        <textarea id="message" rows="4" required></textarea>
+      </div>
+      <div class="field">
+        <label for="engine">Engine</label>
+        <select id="engine">
+          <option value="langgraph">langgraph</option>
+          <option value="maf">maf</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="model">Model</label>
+        <select id="model">
+          <option value="demo-small">demo-small</option>
+          <option value="demo-large">demo-large</option>
+        </select>
+      </div>
+      <div class="field">
+        <button id="send" disabled>Send</button>
+      </div>
+      <div id="chat-error" class="error" hidden></div>
+      <div id="answer"></div>
+      <div id="tools"></div>
+      <div id="usage"></div>
+      <div id="trace"></div>
+    </section>
+
+    <section id="upload">
+      <h2>Upload a document</h2>
+      <div class="field">
+        <label for="document">File (.md, .txt)</label>
+        <input type="file" id="document" accept=".md,.txt">
+      </div>
+      <div class="field">
+        <button id="upload" disabled>Upload</button>
+      </div>
+      <div id="upload-error" class="error" hidden></div>
+      <div id="upload-ok"></div>
+    </section>
+
+    <section id="usage-panel">
+      <h2>Usage</h2>
+      <div class="field">
+        <button id="usage-button">Load usage</button>
+      </div>
+      <div id="usage-error" class="error" hidden></div>
+      <div id="usage-view"></div>
+    </section>
+  </main>
+  <script src="chat.js" defer></script>
+</body>
+</html>
