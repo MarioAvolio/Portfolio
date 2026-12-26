@@ -1,0 +1,60 @@
+"""MCP client. Every call carries the end user's token, so the tool server decides access."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+from platform_common.errors import ApiError
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """Framework-neutral tool description, wrapped by each agent engine."""
+
+    name: str
+    description: str
+    schema: dict[str, Any]
+
+
+class McpTools:
+    """Tools served over MCP streamable HTTP."""
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._specs: list[ToolSpec] | None = None
+
+    @asynccontextmanager
+    async def _session(self, token: str) -> AsyncIterator[ClientSession]:
+        headers = {"Authorization": f"Bearer {token}"}
+        async with (
+            streamablehttp_client(self._url, headers=headers, timeout=10) as (
+                read,
+                write,
+                _,
+            ),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+
+    async def list(self, token: str) -> list[ToolSpec]:
+        if self._specs is None:
+            try:
+                async with self._session(token) as session:
+                    found = (await session.list_tools()).tools
+            except Exception as exc:
+                raise ApiError(503, "service_unavailable", "Tool server unreachable.") from exc
+            self._specs = [ToolSpec(t.name, t.description or "", t.inputSchema) for t in found]
+        return self._specs
+
+    async def call(self, name: str, args: dict[str, Any], token: str) -> str:
+        """Returns the result as a JSON array string, or an error text for the model."""
+        async with self._session(token) as session:
+            result = await session.call_tool(name, args)
+        texts = [c.text for c in result.content if c.type == "text"]
+        if result.isError:
+            return "Tool failed: " + " ".join(texts)
+        return "[" + ",".join(texts) + "]"
