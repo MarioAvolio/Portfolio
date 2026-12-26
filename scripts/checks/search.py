@@ -1,5 +1,6 @@
 """An upload is searchable by vector and by graph, for its team only. Host only."""
 
+import importlib.util
 import json
 import subprocess
 import time
@@ -21,6 +22,15 @@ print(asyncio.run(tools.call("search_documents", {"query": sys.argv[1]}, sys.arg
 """
 
 
+def load_embed():
+    """The platform's own embedding, to choose words that do not collide in its hash buckets."""
+    path = ROOT / "libs/platform_common/src/platform_common/embeddings.py"
+    spec = importlib.util.spec_from_file_location("embeddings", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.embed
+
+
 def search(query: str, user: str) -> dict[str, str]:
     """doc_id -> how it was found."""
     token = login(user)["Authorization"].split()[1]
@@ -31,13 +41,23 @@ def search(query: str, user: str) -> dict[str, str]:
 
 
 def run() -> None:
-    run_id = uuid.uuid4().hex[:8]
-    project, part = f"atlas{run_id}", f"beacon{run_id}"
-    documents = {
-        f"plan-{run_id}": f"[[{project}]] rollout depends on [[{part}]].",
-        f"ops-{run_id}": f"[[{part}]] restarts happen on Fridays.",
-        f"digest-{run_id}": f"Weekly summary{run_id} for everyone.",
-    }
+    embed = load_embed()
+
+    def similarity(left: str, right: str) -> float:
+        return sum(a * b for a, b in zip(embed(left), embed(right), strict=True))
+
+    # A hashed bag of words can collide, which would make the graph-only document a vector hit.
+    while True:
+        run_id = uuid.uuid4().hex[:8]
+        project, part = f"atlas{run_id}", f"beacon{run_id}"
+        documents = {
+            f"plan-{run_id}": f"[[{project}]] rollout depends on [[{part}]].",
+            f"ops-{run_id}": f"[[{part}]] restarts happen on Fridays.",
+            f"digest-{run_id}": f"Weekly summary{run_id} for everyone.",
+        }
+        query = f"{project} summary{run_id}"
+        if similarity(query, documents[f"ops-{run_id}"]) == 0:
+            break
     for name, content in documents.items():
         reply = httpx.post(
             f"{GATEWAY}/api/documents",
@@ -46,7 +66,6 @@ def run() -> None:
             timeout=30,
         )
         expect(reply.status_code == 202, f"upload gave {reply.status_code}: {reply.text}")
-    query = f"{project} summary{run_id}"
     for _ in range(20):
         hits = search(query, "alice")
         if set(documents) <= set(hits):
