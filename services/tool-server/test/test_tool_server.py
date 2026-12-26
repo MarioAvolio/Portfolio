@@ -13,6 +13,7 @@ from platform_common.auth import Principal
 from platform_common.embeddings import embed, to_pgvector
 from platform_common.errors import ApiError
 from platform_common.graph import PgGraph
+from platform_common.testing import create_database, drop_database
 
 from tool_server.main import create_app, platform_team_of
 from tool_server.search import PgSearch
@@ -86,15 +87,17 @@ def test_team_comes_from_the_token(client: TestClient, backend: FakeSearch) -> N
 @pytest.mark.skipif(not DSN, reason="TEST_DB_DSN not set")
 def test_vector_search_is_scoped_to_the_team() -> None:
     async def run() -> None:
-        conn = await asyncpg.connect(DSN)
+        own = await create_database(DSN)
+        conn = await asyncpg.connect(own)
         try:
-            await conn.execute("DROP SCHEMA IF EXISTS rag CASCADE; CREATE SCHEMA rag")
+            await conn.execute("CREATE SCHEMA rag")
             await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
             seed = SEED.read_text("utf-8").replace("SET ROLE worker;", "")
             await conn.execute(seed.replace("RESET ROLE;", ""))
             stored = await conn.fetch("SELECT content, embedding::text AS e FROM rag.chunk")
         finally:
             await conn.close()
+            await drop_database(DSN, own)
         for row in stored:  # the committed vectors match the code that queries them
             values = [float(v) for v in row["e"].strip("[]").split(",")]
             assert values == pytest.approx(embed(row["content"]), abs=1e-5)

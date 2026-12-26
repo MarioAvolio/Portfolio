@@ -6,6 +6,8 @@ import os
 import asyncpg
 import pytest
 
+from platform_common.testing import create_database, drop_database
+
 from agent_service.chats import PgChats
 
 DSN = os.environ.get("TEST_DB_DSN", "")
@@ -13,8 +15,16 @@ DSN = os.environ.get("TEST_DB_DSN", "")
 
 @pytest.mark.skipif(not DSN, reason="TEST_DB_DSN not set")
 async def test_one_runner_wins_and_the_outcome_is_kept() -> None:
-    async with asyncpg.create_pool(DSN) as pool:
-        await pool.execute("DROP TABLE IF EXISTS chat")
+    own = await create_database(DSN)
+    try:
+        await exercise(own)
+    finally:
+        await drop_database(DSN, own)
+
+
+async def exercise(dsn: str) -> None:
+    async with asyncpg.create_pool(dsn) as pool:
+        assert await pool.fetchval("SELECT current_database()") != DSN.rsplit("/", 1)[-1]
         chats = PgChats(pool)
         await chats.migrate()
         claims = await asyncio.gather(*(chats.claim("a", "k", "f", 90) for _ in range(10)))

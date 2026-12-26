@@ -10,12 +10,13 @@ from fastapi.testclient import TestClient
 from platform_common.auth import Principal
 from platform_common.errors import ApiError
 
+from agent_service import graph, maf
 from agent_service.budget import BudgetTransport, Meter, cost
 from agent_service.chats import Chat
 from agent_service.fake_llm import fake_app
 from agent_service.main import create_app
 from agent_service.platform import PlatformClient
-from agent_service.tools import ToolSpec
+from agent_service.tools import ToolSpec, clip_result
 
 
 class FakeVerifier:
@@ -309,3 +310,17 @@ def test_a_tool_failure_after_a_model_call_charges_it_and_frees_the_rest(engine:
     assert chat(build(platform, Broken()), engine=engine).status_code == 503
     assert platform.paths()[-1] == "/internal/reservations/r1/commit"
     assert platform.seen[-1][1]["input_tokens"] > 0
+
+
+@pytest.mark.parametrize("hits", [3, 40])
+def test_a_long_tool_result_is_cut_but_stays_valid_json(hits: int) -> None:
+    raw = json.dumps([{"doc_id": f"d{n}", "content": "x" * 900} for n in range(hits)])
+    cut = clip_result(raw, 2000)
+    assert len(cut) <= 2000
+    assert json.loads(cut)[0]["doc_id"] == "d0" and json.loads(cut)[0]["content"]
+    assert clip_result("Tool failed: " + "y" * 3000, 2000).startswith("Tool failed")
+
+
+@pytest.mark.parametrize("engine", [graph, maf])
+def test_both_engines_share_the_cut(engine: Any) -> None:
+    assert engine.clip_result is clip_result

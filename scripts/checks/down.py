@@ -24,4 +24,4 @@ def run() -> None:
         )
         expect(reply.status_code == 503, f"stopped agent gave {reply.status_code}")
     finally:
-        compose("up", "-d", "--wait", "agent-service")
+        compose("up", "-d", "--wait", "--no-deps", "--no-recreate", "agent-service")

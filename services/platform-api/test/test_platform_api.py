@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from platform_common.auth import Principal
 from platform_common.blobstore import BlobStore
 from platform_common.errors import ApiError
+from platform_common.testing import create_database, drop_database
 
 from platform_api.main import create_app
 from platform_api.store import cost
@@ -56,6 +57,23 @@ async def run_sql(query: str, *args: object) -> list:
 
 def sql(query: str, *args: object) -> list:
     return asyncio.run(run_sql(query, *args))
+
+
+@pytest.fixture(autouse=True, scope="module")
+def disposable_database() -> Iterator[None]:
+    global DSN
+    server = DSN
+    if server:
+        DSN = asyncio.run(create_database(server))
+    yield
+    if server:
+        asyncio.run(drop_database(server, DSN))
+        DSN = server
+
+
+@needs_db
+def test_tests_run_in_a_database_of_their_own() -> None:
+    assert sql("SELECT current_database()")[0][0].startswith("disposable_")
 
 
 @pytest.fixture
