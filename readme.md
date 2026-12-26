@@ -23,6 +23,8 @@ docker compose --env-file .env.lite.example up -d --build --wait # lite, graph i
 uv run --directory scripts python smoke.py                       # end-to-end checks
 ```
 
+The lite profile used about 1.4 GiB of RAM (one `docker stats` sample after the checks).
+
 Demo page: http://127.0.0.1:8000/ui/chat.html (mail: http://127.0.0.1:8025, traces:
 http://127.0.0.1:16686). After changing `.env.example` passwords, start with `down -v` first.
 
