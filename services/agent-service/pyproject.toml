@@ -12,6 +12,8 @@ dependencies = [
     "langgraph>=1.0,<2",
     "langchain-openai>=1.0,<2",
     "mcp>=1.12,<2",
+    "agent-framework-core>=1.29,<2",
+    "agent-framework-openai>=1.19,<2",
 ]
 
 [dependency-groups]

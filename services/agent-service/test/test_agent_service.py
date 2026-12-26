@@ -131,10 +131,11 @@ def chat(client: TestClient, **extra: Any) -> httpx.Response:
     return client.post("/api/chat", json={"message": "release steps?", **extra}, headers=headers)
 
 
+@pytest.mark.parametrize("engine", ["langgraph", "maf"])
 def test_turn_uses_the_tool_and_commits_real_usage(
-    client: TestClient, platform: FakePlatform
+    client: TestClient, platform: FakePlatform, engine: str
 ) -> None:
-    response = chat(client)
+    response = chat(client, engine=engine)
     assert response.status_code == 200, response.text
     body = response.json()
     assert "Freeze the branch first." in body["answer"]
@@ -155,7 +156,7 @@ def test_auth_and_engine_are_checked_before_any_spend(
     assert client.post("/api/chat", json={"message": "hi"}).status_code == 401
     scoped = {"Authorization": "Bearer alice|usage:read"}
     assert client.post("/api/chat", json={"message": "hi"}, headers=scoped).status_code == 403
-    assert chat(client, engine="maf").status_code == 422
+    assert chat(client, engine="nope").status_code == 422
     assert platform.seen == []
 
 
@@ -288,21 +289,23 @@ class MailTools(FakeTools):
         return "[Email queued for alice@example.test.]"
 
 
-def test_an_email_request_uses_the_email_tool() -> None:
+@pytest.mark.parametrize("engine", ["langgraph", "maf"])
+def test_an_email_request_uses_the_email_tool(engine: str, platform: FakePlatform) -> None:
     tools = MailTools()
     response = chat(
-        build(FakePlatform(), tools), message="send email to alice@example.test: ship it"
+        build(platform, tools), message="send email to alice@example.test: ship it", engine=engine
     )
     assert response.json()["answer"] == "Email queued for alice@example.test."
     assert [(c[0], c[1]["body"]) for c in tools.calls] == [("send_email", "ship it")]
 
 
-def test_a_tool_failure_after_a_model_call_charges_it_and_frees_the_rest() -> None:
+@pytest.mark.parametrize("engine", ["langgraph", "maf"])
+def test_a_tool_failure_after_a_model_call_charges_it_and_frees_the_rest(engine: str) -> None:
     class Broken(FakeTools):
         async def call(self, name: str, args: dict, token: str) -> str:
             raise ApiError(503, "service_unavailable", "Tool server unreachable.")
 
     platform = FakePlatform()
-    assert chat(build(platform, Broken())).status_code == 503
+    assert chat(build(platform, Broken()), engine=engine).status_code == 503
     assert platform.paths()[-1] == "/internal/reservations/r1/commit"
     assert platform.seen[-1][1]["input_tokens"] > 0

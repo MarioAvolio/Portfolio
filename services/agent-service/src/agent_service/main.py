@@ -21,7 +21,8 @@ from pydantic import BaseModel, Field
 from agent_service.budget import BudgetTransport, Meter
 from agent_service.chats import Chat, PgChats
 from agent_service.fake_llm import fake_app
-from agent_service.graph import run_turn
+from agent_service.graph import run_turn as run_turn_langgraph
+from agent_service.maf import run_turn as run_turn_maf
 from agent_service.platform import PlatformClient
 from agent_service.tools import McpTools
 
@@ -36,7 +37,7 @@ CLAIM_SECONDS = TURN_SECONDS + 30
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
-    engine: Literal["langgraph"] = "langgraph"
+    engine: Literal["langgraph", "maf"] = "langgraph"
     model: str = Field(default="demo-small", max_length=100)
 
 
@@ -131,9 +132,13 @@ def create_app(
         inner: httpx.AsyncBaseTransport = (
             httpx.AsyncHTTPTransport() if llm_url else httpx.ASGITransport(app=fake_app)
         )
+        runner = {
+            "langgraph": run_turn_langgraph,
+            "maf": run_turn_maf,
+        }[body.engine]
         try:
             async with asyncio.timeout(TURN_SECONDS):
-                answer, calls = await run_turn(
+                answer, calls = await runner(
                     body.message,
                     body.model,
                     toolbox,
