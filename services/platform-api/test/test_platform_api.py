@@ -234,3 +234,48 @@ def test_concurrent_settlement_has_one_winner(client: TestClient) -> None:
     assert all(reserved == 0 for _, _, reserved in counters())
     spent = sql("SELECT coalesce(sum(cost), 0) AS c FROM platform.ledger")[0]["c"]
     assert {used for _, used, _ in counters()} == {spent}
+
+
+ADMIN = {"Authorization": f"Bearer {ALICE}|admin:limits"}
+READER = {"Authorization": f"Bearer {ALICE}|usage:read"}
+TEAM = "00000000-0000-4000-9000-000000000001"
+
+
+@needs_db
+def test_usage_reports_cost_as_tokens_times_price(client: TestClient) -> None:
+    rid = reserve(client, body()).json()["reservation_id"]
+    settle(client, rid)
+    settle(client, rid)  # a retry is counted once
+    report = client.get("/api/usage/me", headers=READER).json()
+    assert report["models"] == [
+        {
+            "model": "demo-small",
+            "requests": 1,
+            "input_tokens": 1,
+            "output_tokens": 1,
+            "cost": cost(1, 1, 150_000, 600_000),
+            "estimated": 0,
+        }
+    ]
+    assert report["budget"] == {"limit": 5_000_000, "used": 1, "reserved": 0}
+    chat_only = {"Authorization": f"Bearer {ALICE}|chat:use"}
+    assert client.get("/api/usage/me", headers=chat_only).status_code == 403
+
+
+@needs_db
+def test_admin_changes_limits_but_not_below_usage(client: TestClient) -> None:
+    assert client.get("/api/admin/limits", headers=READER).status_code == 403
+    assert client.get("/api/admin/models", headers=ADMIN).json()[0]["id"] == "demo-large"
+    amount = reserve(client, body()).json()["amount"]
+    change = {"scope": "team", "scope_id": TEAM, "amount": amount - 1}
+    low = client.put("/api/admin/limits", json=change, headers=ADMIN)
+    assert (low.status_code, low.json()["error"]["code"]) == (409, "limit_below_usage")
+    ok = client.put("/api/admin/limits", json=change | {"amount": amount}, headers=ADMIN)
+    assert ok.status_code == 204
+    assert reserve(client, body()).status_code == 429
+    rows = client.get("/api/admin/limits", headers=ADMIN).json()
+    team = next(r for r in rows if r["scope_id"] == TEAM)
+    assert (team["name"], team["amount"], team["reserved"]) == ("Orion", amount, amount)
+    assert sql("SELECT action FROM platform.audit")[0]["action"] == "limit_changed"
+    missing = change | {"scope_id": str(uuid.uuid4())}
+    assert client.put("/api/admin/limits", json=missing, headers=ADMIN).status_code == 404

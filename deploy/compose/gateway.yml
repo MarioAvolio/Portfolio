@@ -9,6 +9,7 @@ services:
       OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       AGENT_SERVICE_URL: http://agent-service:8000
+      PLATFORM_API_URL: http://platform-api:8000
       PORTFOLIO_ASSISTANT_URL: http://portfolio-assistant:5001
       DEEP_RESEARCH_URL: http://deep-research:5002
       MARKET_SENTINEL_URL: http://market-sentinel:5003

@@ -6,7 +6,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, Request
-from platform_common.auth import bearer_token, check_scope
+from platform_common.auth import Principal, bearer_token, check_scope
 from platform_common.errors import ApiError
 
 from gateway.webserver import Configs, get_configs, get_logger
@@ -27,17 +27,22 @@ def get_audit_store(request: Request) -> AuditStore:
     return request.app.state.audit_store
 
 
-def require_token(request: Request) -> None:
-    """Demands a valid access token with ``chat:use``; closed when OIDC is not configured."""
+def require_user(request: Request) -> Principal:
+    """Valid access token within the rate limit; closed when OIDC is not configured."""
     verifier = getattr(request.app.state, "verifier", None)
     if verifier is None:
         raise ApiError(401, "unauthorized", "OIDC authentication is not enabled.")
-    token = bearer_token(request.headers.get("Authorization"))
-    subject = check_scope(verifier.verify(token), "chat:use").sub
-    wait = request.app.state.rate_limiter.retry_after(subject)
+    principal = verifier.verify(bearer_token(request.headers.get("Authorization")))
+    wait = request.app.state.rate_limiter.retry_after(principal.sub)
     if wait:
         raise ApiError(429, "rate_limited", "Too many requests.", {"Retry-After": str(wait)})
-    request.state.subject = subject
+    request.state.subject = principal.sub
+    return principal
+
+
+def require_token(request: Request) -> None:
+    """``require_user`` plus the ``chat:use`` scope."""
+    check_scope(require_user(request), "chat:use")
 
 
 def require_api_key(request: Request) -> None:

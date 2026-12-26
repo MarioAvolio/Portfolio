@@ -139,3 +139,27 @@ def test_a_job_is_readable_only_by_who_submitted_it(
     bob = {"Authorization": "Bearer bob|chat:use"}
     assert client.get(f"{base}/jobs/j1", headers=bob).status_code == 404
     assert client.get(f"{base}/jobs/other", headers=ALICE).status_code == 404
+
+
+def test_platform_routes_are_forwarded_with_the_token(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PLATFORM_API_URL", "http://platform")
+    seen: list[httpx.Request] = []
+
+    def platform(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(204) if request.method == "PUT" else httpx.Response(200, json=[])
+
+    client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(platform)
+    )
+    assert client.get("/api/admin/limits").status_code == 401
+    reader = {"Authorization": "Bearer alice|usage:read", "X-Internal-Team": "t"}
+    assert client.get("/api/usage/me", headers=reader).json() == []
+    assert client.put("/api/admin/limits", json={}, headers=reader).status_code == 204
+    assert [str(r.url) for r in seen] == [
+        "http://platform/api/usage/me",
+        "http://platform/api/admin/limits",
+    ]
+    assert "x-internal-team" not in seen[0].headers

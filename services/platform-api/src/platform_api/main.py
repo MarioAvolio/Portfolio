@@ -5,12 +5,19 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import asyncpg
 from fastapi import Depends, FastAPI, Request, Response
 from platform_common import telemetry
-from platform_common.auth import AuthSettings, Verifier, bearer_token, check_scope, require_scope
+from platform_common.auth import (
+    AuthSettings,
+    Principal,
+    Verifier,
+    bearer_token,
+    check_scope,
+    require_scope,
+)
 from platform_common.errors import install_error_handlers
 from pydantic import BaseModel, Field
 
@@ -33,6 +40,12 @@ class ReservationRequest(BaseModel):
     model: str
     max_input_tokens: int = Field(ge=0, le=1_000_000)
     max_output_tokens: int = Field(ge=0, le=1_000_000)
+
+
+class LimitChange(BaseModel):
+    scope: Literal["bu", "team", "user"]
+    scope_id: str = Field(max_length=36)
+    amount: int = Field(ge=0, le=10**15)
 
 
 class Usage(BaseModel):
@@ -111,6 +124,26 @@ def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
     )
     async def release(reservation_id: str, store: Db) -> Response:
         await store.release(reservation_id)
+        return Response(status_code=204)
+
+    Reader = Annotated[Principal, Depends(require_scope("usage:read"))]
+    Admin = Annotated[Principal, Depends(require_scope("admin:limits"))]
+
+    @app.get("/api/usage/me")
+    async def my_usage(user: Reader, store: Db) -> dict[str, Any]:
+        return await store.usage(user.sub)
+
+    @app.get("/api/admin/models")
+    async def models(_: Admin, store: Db) -> list[dict[str, Any]]:
+        return await store.models()
+
+    @app.get("/api/admin/limits")
+    async def limits(_: Admin, store: Db) -> list[dict[str, Any]]:
+        return await store.limits()
+
+    @app.put("/api/admin/limits", status_code=204)
+    async def set_limit(body: LimitChange, admin: Admin, store: Db) -> Response:
+        await store.set_limit(admin.sub, body.scope, body.scope_id, body.amount)
         return Response(status_code=204)
 
     return app

@@ -63,6 +63,84 @@ class Store:
             "bu_id": str(row["bu_id"]),
         }
 
+    async def usage(self, user_id: str) -> dict[str, Any]:
+        """This month's budget position and ledger of one user, per model."""
+        await self.whoami(user_id)
+        month = dt.datetime.now(dt.UTC).date().replace(day=1)
+        budget = await self._pool.fetchrow(
+            "SELECT l.amount AS limit, coalesce(c.used, 0) AS used, "
+            "coalesce(c.reserved, 0) AS reserved FROM budget_limit l LEFT JOIN counter c "
+            "ON c.scope = l.scope AND c.scope_id = l.scope_id AND c.month = $2 "
+            "WHERE l.scope = 'user' AND l.scope_id = $1",
+            uuid.UUID(user_id),
+            month,
+        )
+        rows = await self._pool.fetch(
+            "SELECT g.model, count(*) AS requests, sum(g.input_tokens)::bigint AS input_tokens, "
+            "sum(g.output_tokens)::bigint AS output_tokens, sum(g.cost)::bigint AS cost, "
+            "count(*) FILTER (WHERE g.estimated) AS estimated "
+            "FROM ledger g JOIN reservation r ON r.id = g.reservation_id "
+            "WHERE g.user_id = $1 AND r.month = $2 GROUP BY g.model ORDER BY g.model",
+            uuid.UUID(user_id),
+            month,
+        )
+        return {
+            "month": month.isoformat(),
+            "budget": dict(budget) if budget else None,
+            "models": [dict(r) for r in rows],
+        }
+
+    async def models(self) -> list[dict[str, Any]]:
+        rows = await self._pool.fetch("SELECT id, input_rate, output_rate FROM model ORDER BY id")
+        return [dict(r) for r in rows]
+
+    async def limits(self) -> list[dict[str, Any]]:
+        rows = await self._pool.fetch(
+            "SELECT l.scope, l.scope_id::text, coalesce(b.name, t.name, u.email) AS name, "
+            "l.amount, coalesce(c.used, 0) AS used, coalesce(c.reserved, 0) AS reserved "
+            "FROM budget_limit l "
+            "LEFT JOIN business_unit b ON l.scope = 'bu' AND b.id = l.scope_id "
+            "LEFT JOIN team t ON l.scope = 'team' AND t.id = l.scope_id "
+            "LEFT JOIN app_user u ON l.scope = 'user' AND u.id = l.scope_id "
+            "LEFT JOIN counter c ON c.scope = l.scope AND c.scope_id = l.scope_id "
+            "AND c.month = $1 ORDER BY l.scope, name",
+            dt.datetime.now(dt.UTC).date().replace(day=1),
+        )
+        return [dict(r) for r in rows]
+
+    async def set_limit(self, actor: str, scope: str, scope_id: str, amount: int) -> None:
+        """Changes a monthly limit, never below what is already spent or held."""
+        target = _uuid(scope_id)
+        month = dt.datetime.now(dt.UTC).date().replace(day=1)
+        async with self._pool.acquire() as conn, conn.transaction():
+            old = await conn.fetchval(
+                "SELECT amount FROM budget_limit WHERE scope = $1 AND scope_id = $2 FOR UPDATE",
+                scope,
+                target,
+            )
+            if old is None:
+                raise ApiError(404, "not_found", "No such limit.")
+            taken = await conn.fetchval(
+                "SELECT used + reserved FROM counter "
+                "WHERE scope = $1 AND scope_id = $2 AND month = $3",
+                scope,
+                target,
+                month,
+            )
+            if amount < (taken or 0):
+                raise ApiError(409, "limit_below_usage", "Limit is below this month's usage.")
+            await conn.execute(
+                "UPDATE budget_limit SET amount = $3 WHERE scope = $1 AND scope_id = $2",
+                scope,
+                target,
+                amount,
+            )
+            await conn.execute(
+                "INSERT INTO audit (action, user_id, detail) VALUES ('limit_changed', $1, $2)",
+                uuid.UUID(actor),
+                f"scope={scope} id={target} from={old} to={amount}",
+            )
+
     async def reserve(
         self, user_id: str, key: str, model: str, max_input: int, max_output: int
     ) -> dict[str, Any]:
@@ -116,15 +194,21 @@ class Store:
                     uuid.UUID(scope_id),
                     month,
                 )
+                # Share-locked so an admin change of this limit waits for the hold, or before it.
+                limit = await conn.fetchval(
+                    "SELECT amount FROM budget_limit WHERE scope = $1 AND scope_id = $2 FOR SHARE",
+                    scope,
+                    uuid.UUID(scope_id),
+                )
                 held = await conn.execute(
-                    "UPDATE counter c SET reserved = c.reserved + $4 FROM budget_limit l "
-                    "WHERE c.scope = $1 AND c.scope_id = $2 AND c.month = $3 "
-                    "AND l.scope = c.scope AND l.scope_id = c.scope_id "
-                    "AND c.used + c.reserved + $4 <= l.amount",
+                    "UPDATE counter SET reserved = reserved + $4 "
+                    "WHERE scope = $1 AND scope_id = $2 AND month = $3 "
+                    "AND used + reserved + $4 <= $5",
                     scope,
                     uuid.UUID(scope_id),
                     month,
                     amount,
+                    limit or 0,
                 )
                 if held != "UPDATE 1":
                     raise ApiError(429, "budget_exceeded", f"Monthly {scope} budget exceeded.")
