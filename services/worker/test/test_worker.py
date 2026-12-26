@@ -9,6 +9,9 @@ from typing import Any, Self
 import aio_pika
 import asyncpg
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from platform_common import events
 
 from worker.core import SCHEMA, consume, process
@@ -17,6 +20,28 @@ from worker.email import email_handler
 DSN = os.environ.get("TEST_DB_DSN", "")
 AMQP = os.environ.get("TEST_AMQP_URL", "")
 needs_infra = pytest.mark.skipif(not (DSN and AMQP), reason="TEST_DB_DSN/TEST_AMQP_URL not set")
+
+
+async def test_emit_stores_current_trace_id() -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    class Connection:
+        args: tuple[Any, ...] = ()
+
+        async def execute(self, query: str, *args: Any) -> None:
+            assert "traceparent" in query
+            self.args = args
+
+    conn = Connection()
+    with provider.get_tracer(__name__).start_as_current_span("produce") as span:
+        trace_id = span.get_span_context().trace_id
+        await events.emit(conn, "example", "team", {})
+
+    assert conn.args[-1].split("-")[1] == f"{trace_id:032x}"
+    assert exporter.get_finished_spans()[0].context.trace_id == trace_id
+    provider.shutdown()
 
 
 @pytest.fixture

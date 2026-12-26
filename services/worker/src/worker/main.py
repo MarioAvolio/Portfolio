@@ -10,6 +10,7 @@ import asyncpg
 from platform_common.blobstore import BlobStore
 from platform_common.events import declare
 from platform_common.graph import graph_store
+from platform_common.telemetry import setup
 
 from worker.core import SCHEMA, consume
 from worker.email import email_handler
@@ -19,6 +20,7 @@ HEARTBEAT = Path(os.environ.get("HEARTBEAT_FILE", "/tmp/worker-alive"))  # nosec
 
 
 async def run() -> None:
+    setup("worker")
     async with asyncpg.create_pool(
         os.environ["DATABASE_URL"],
         server_settings={"search_path": "worker,public"},

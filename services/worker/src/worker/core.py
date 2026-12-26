@@ -7,6 +7,7 @@ from typing import Any
 
 import aio_pika
 import asyncpg
+from opentelemetry import propagate, trace
 from platform_common.events import MAX_ATTEMPTS
 
 logger = logging.getLogger("worker")
@@ -42,13 +43,15 @@ async def consume(channel: Any, pool: asyncpg.Pool, name: str, handler: Handler)
     async def on_message(message: Any) -> None:
         attempt = int(message.headers.get("attempt", 1))
         try:
-            await process(pool, name, handler, json.loads(message.body))
+            context = propagate.extract(message.headers or {})
+            with trace.get_tracer(__name__).start_as_current_span(f"consume {name}", context=context):
+                await process(pool, name, handler, json.loads(message.body))
         except Exception:
             target = f"{name}.dlq" if attempt >= MAX_ATTEMPTS else f"{name}.retry"
             logger.exception("Attempt %s on %s failed, to %s", attempt, name, target)
             copy = aio_pika.Message(
                 message.body,
-                headers={"attempt": attempt + 1},
+                headers={**(message.headers or {}), "attempt": attempt + 1},
                 delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
             )
             await channel.default_exchange.publish(copy, target)

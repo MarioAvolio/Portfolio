@@ -11,6 +11,49 @@ The architecture follows a classic **API-gateway / service-registry** pattern:
 the gateway holds a registry, aggregates health, and routes queries over HTTP to
 decoupled services -- each with its own environment, dependencies and container.
 
+## Local platform prototype
+
+A multi-service AI platform that runs on one machine with no API keys and no cloud calls: the
+model is a deterministic fake and all data is invented. The demo login and passwords are in
+`.env.example`.
+
+```bash
+docker compose --env-file .env.example up -d --build --wait      # full, graph in Neo4j
+docker compose --env-file .env.lite.example up -d --build --wait # lite, graph in Postgres
+uv run --directory scripts python smoke.py                       # end-to-end checks
+```
+
+Demo page: http://127.0.0.1:8000/ui/chat.html (mail: http://127.0.0.1:8025, traces:
+http://127.0.0.1:16686). After changing `.env.example` passwords, start with `down -v` first.
+
+| Service | What it does |
+|---|---|
+| gateway | OIDC check, per-user rate limit, job ownership, fixed-path proxy, demo pages |
+| platform-api | users, model prices, BU/team/user limits, usage ledger, audit, upload |
+| agent-service | tool-using chat with a hard per-turn budget and idempotent requests |
+| tool-server | MCP tools: team-scoped vector and graph search, email to teammates |
+| worker | outbox events: ingestion and email, dedup, delayed retry, dead letter |
+
+Tests run per project, as in CI: `uv run pytest -q` and `uv run ruff check .` inside `gateway`,
+`libs/platform_common` and each folder under `services/`. Database, broker and graph tests need
+`TEST_DB_DSN`, `TEST_AMQP_URL` and `TEST_NEO4J_URL`; without them they are skipped.
+
+Substitutes: RabbitMQ for a cloud service bus, a volume for blob storage, Postgres and pgvector
+for managed SQL and search, Keycloak for the identity provider. Cloud adapters are not built.
+
+### Agent frameworks
+
+| Service | Framework | Why there | Offline test |
+|---|---|---|---|
+| agent-service | LangGraph | explicit model/tool graph, the default engine | `test_agent_service.py` |
+| agent-service | Microsoft Agent Framework | second engine over the same tools and budget | `test_agent_service.py` |
+| portfolio-assistant | LangChain | retrieval chain over documents | `test_offline_chain.py` |
+| deep-research | OpenAI Agents SDK | planner, search and writer agents | `test_offline_agents.py` |
+| market-sentinel | CrewAI | role-based analyst crew | `test_offline_crew.py` |
+
+AutoGen is not added: Microsoft Agent Framework is its successor and already covers that style.
+The three original services need their `ai` extra for these tests (`uv run --extra ai pytest`).
+
 ## Architecture
 
 ```text

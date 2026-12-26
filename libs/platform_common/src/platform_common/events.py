@@ -18,19 +18,25 @@ QUEUES = {"ingest": "document.ingest.requested", "email": "notification.email.re
 OUTBOX_SQL = """
 CREATE TABLE IF NOT EXISTS outbox (
   event_id uuid PRIMARY KEY, type text NOT NULL, team_id text NOT NULL, payload jsonb NOT NULL,
-  occurred_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz)
+  occurred_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, traceparent text);
+ALTER TABLE outbox ADD COLUMN IF NOT EXISTS traceparent text;
 """
 
 
 async def emit(conn: Any, type_: str, team_id: str, payload: dict[str, Any]) -> str:
     """Records an event on the caller's connection, so it commits with the change it reports."""
+    from opentelemetry.propagate import inject
+
+    carrier: dict[str, str] = {}
+    inject(carrier)
     event_id = uuid.uuid4()
     await conn.execute(
-        "INSERT INTO outbox (event_id, type, team_id, payload) VALUES ($1,$2,$3,$4)",
+        "INSERT INTO outbox (event_id, type, team_id, payload, traceparent) VALUES ($1,$2,$3,$4,$5)",
         event_id,
         type_,
         team_id,
         json.dumps(payload),
+        carrier.get("traceparent"),
     )
     return str(event_id)
 
@@ -80,7 +86,9 @@ async def relay_once(pool: asyncpg.Pool, exchange: Any) -> int:
                 "payload": json.loads(row["payload"]),
             }
             message = aio_pika.Message(
-                json.dumps(envelope).encode(), delivery_mode=aio_pika.DeliveryMode.PERSISTENT
+                json.dumps(envelope).encode(),
+                headers={"traceparent": row["traceparent"]} if row["traceparent"] else {},
+                delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
             )
             await exchange.publish(message, row["type"])
             await conn.execute(
