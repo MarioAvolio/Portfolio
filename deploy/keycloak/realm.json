@@ -138,7 +138,7 @@
     {
       "clientId": "agent-service",
       "publicClient": false,
-      "secret": "demo-agent-secret",
+      "secret": "${AGENT_CLIENT_SECRET}",
       "serviceAccountsEnabled": true,
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
@@ -165,7 +165,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "demo-password",
+          "value": "${DEMO_USER_PASSWORD}",
           "temporary": false
         }
       ]
@@ -186,7 +186,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "demo-password",
+          "value": "${DEMO_USER_PASSWORD}",
           "temporary": false
         }
       ]
@@ -208,7 +208,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "demo-password",
+          "value": "${DEMO_USER_PASSWORD}",
           "temporary": false
         }
       ]
@@ -227,7 +227,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "demo-password",
+          "value": "${DEMO_USER_PASSWORD}",
           "temporary": false
         }
       ]

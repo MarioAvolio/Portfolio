@@ -10,6 +10,7 @@ from platform_common.errors import ApiError
 
 from gateway.__main__ import get_app
 from gateway.webserver.configurations import get_configs
+from gateway.webserver.stores.rate_limit import RateLimiter
 
 PREFIX = "/gateway/api/v1"
 ALICE = {"Authorization": "Bearer alice|chat:use"}
@@ -101,3 +102,40 @@ def test_oidc_mode_refuses_to_start_without_an_issuer(monkeypatch: pytest.Monkey
     get_configs.cache_clear()
     with pytest.raises(RuntimeError):
         get_app()
+
+
+def test_rate_limit_is_per_subject(client: TestClient) -> None:
+    client.app.state.rate_limiter = RateLimiter(2)  # type: ignore[attr-defined]
+    codes = [client.post("/api/chat", json={}, headers=ALICE).status_code for _ in range(2)]
+    assert codes == [429, 429]  # the stubbed agent answers 429 budget_exceeded
+    limited = client.post("/api/chat", json={}, headers=ALICE)
+    assert limited.json()["error"]["code"] == "rate_limited"
+    assert int(limited.headers["Retry-After"]) >= 1
+    bob = client.post("/api/chat", json={}, headers={"Authorization": "Bearer bob|chat:use"})
+    assert bob.json()["error"]["code"] == "budget_exceeded"
+
+
+def test_bucket_refills_with_time() -> None:
+    now = [0.0]
+    limiter = RateLimiter(60, clock=lambda: now[0])
+    assert [limiter.retry_after("a") for _ in range(61)][-1] == 1
+    now[0] = 1.0
+    assert limiter.retry_after("a") == 0
+
+
+def test_a_job_is_readable_only_by_who_submitted_it(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def legacy(request: httpx.Request) -> httpx.Response:
+        body = {"job_id": "j1"} if request.method == "POST" else {"status": "done"}
+        return httpx.Response(202 if request.method == "POST" else 200, json=body)
+
+    client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(legacy)
+    )
+    base = f"{PREFIX}/services/deep-research"
+    assert client.post(f"{base}/query", json={}, headers=ALICE).status_code == 202
+    assert client.get(f"{base}/jobs/j1", headers=ALICE).status_code == 200
+    bob = {"Authorization": "Bearer bob|chat:use"}
+    assert client.get(f"{base}/jobs/j1", headers=bob).status_code == 404
+    assert client.get(f"{base}/jobs/other", headers=ALICE).status_code == 404

@@ -11,6 +11,7 @@ from platform_common.auth import Principal
 from platform_common.errors import ApiError
 
 from agent_service.budget import BudgetTransport, Meter, cost
+from agent_service.chats import Chat
 from agent_service.fake_llm import fake_app
 from agent_service.main import create_app
 from agent_service.platform import PlatformClient
@@ -41,12 +42,40 @@ class FakeTools:
         return json.dumps([{"doc_id": "orion-release", "content": "Freeze the branch first."}])
 
 
+class MemoryChats:
+    """PgChats without the database; test_chats.py checks the real one."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], Chat] = {}
+
+    async def claim(self, sub: str, key: str, fingerprint: str, seconds: int) -> Chat | None:
+        if (sub, key) in self.rows:
+            return self.rows[sub, key]
+        self.rows[sub, key] = Chat(fingerprint, "running")
+        return None
+
+    async def forget(self, sub: str, key: str) -> None:
+        del self.rows[sub, key]
+
+    async def answered(self, sub, key, rid, input_tokens, output_tokens, response) -> None:
+        row = self.rows[sub, key]
+        row.state, row.reservation_id, row.response = "answered", rid, dict(response)
+        row.input_tokens, row.output_tokens = input_tokens, output_tokens
+
+    async def done(self, sub: str, key: str, response: dict) -> None:
+        self.rows[sub, key].state, self.rows[sub, key].response = "done", response
+
+    async def failed(self, sub: str, key: str) -> None:
+        self.rows[sub, key].state = "failed"
+
+
 class FakePlatform:
     """Answers the three ledger calls like platform-api does."""
 
     def __init__(self, amount: int = 10_000, state: str = "held", status: int = 201) -> None:
         self.seen: list[tuple[str, dict, dict]] = []
         self.amount, self.state, self.status = amount, state, status
+        self.commit_status = 200
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         payload = {} if request.url.path == "/token" else json.loads(request.content or b"{}")
@@ -69,6 +98,9 @@ class FakePlatform:
             )
         if request.url.path.endswith("/release"):
             return httpx.Response(204)
+        if self.commit_status != 200:
+            code = "reservation_expired" if self.commit_status == 409 else "down"
+            return httpx.Response(self.commit_status, json={"error": {"code": code}})
         price = cost(payload["input_tokens"], payload["output_tokens"], 150_000, 600_000)
         return httpx.Response(200, json=payload | {"cost": price})
 
@@ -80,7 +112,7 @@ def build(platform: FakePlatform, tools: FakeTools) -> TestClient:
     client = PlatformClient(
         "http://platform", "http://kc/token", "agent-service", "s", httpx.MockTransport(platform)
     )
-    app = create_app(verifier=FakeVerifier(), platform=client, tools=tools)
+    app = create_app(verifier=FakeVerifier(), platform=client, tools=tools, chats=MemoryChats())
     return TestClient(app)
 
 
@@ -113,7 +145,8 @@ def test_turn_uses_the_tool_and_commits_real_usage(
     assert platform.paths() == ["/internal/reservations", "/internal/reservations/r1/commit"]
     headers = platform.seen[-1][2]
     assert headers["authorization"] == "Bearer svc"
-    assert headers["x-user-token"] == "alice|chat:use"
+    assert "x-user-token" not in headers  # settlement outlives the user's token
+    assert platform.seen[-2][2]["x-user-token"] == "alice|chat:use"
 
 
 def test_auth_and_engine_are_checked_before_any_spend(
@@ -192,3 +225,54 @@ async def test_malformed_usage_keeps_the_bound_and_closing_reaches_inner(bad: ob
         await http.post("/v1/chat/completions", json={"messages": []})
     assert meter.output_tokens == 7 and meter.input_tokens > 512
     assert closed == [True]
+
+
+def keyed(client: TestClient, key: str = "k1", message: str = "release steps?") -> httpx.Response:
+    headers = {"Authorization": "Bearer alice|chat:use", "Idempotency-Key": key}
+    return client.post("/api/chat", json={"message": message}, headers=headers)
+
+
+def test_a_repeated_key_replays_without_a_second_inference(
+    client: TestClient, platform: FakePlatform
+) -> None:
+    first = keyed(client)
+    spent = len(platform.paths())
+    assert keyed(client).json() == first.json()
+    assert len(platform.paths()) == spent
+    other = keyed(client, message="something else")
+    assert (other.status_code, other.json()["error"]["code"]) == (409, "idempotency_conflict")
+
+
+@pytest.mark.parametrize("late_commit", [200, 409])
+def test_a_retry_after_a_lost_settlement_finishes_it(late_commit: int) -> None:
+    platform = FakePlatform()
+    platform.commit_status = 500
+    client = build(platform, FakeTools())
+    assert keyed(client).status_code == 503
+    platform.commit_status = late_commit
+    retry = keyed(client)
+    assert retry.status_code == 200, retry.text
+    assert "Freeze the branch first." in retry.json()["answer"]
+    assert (retry.json()["usage"] is None) == (late_commit == 409)
+    assert platform.paths().count("/internal/reservations") == 1
+
+
+def test_running_and_failed_keys_are_not_run_again() -> None:
+    platform = FakePlatform()
+    client = build(platform, FakeTools(fail=True))
+    assert keyed(client).status_code == 503
+    again = keyed(client)
+    assert again.json()["error"]["code"] == "request_failed"
+    client.app.state.chats.rows["alice", "k1"].state = "running"  # type: ignore[attr-defined]
+    assert keyed(client).json()["error"]["code"] == "in_progress"
+    client.app.state.chats.rows["alice", "k1"].overdue = True  # type: ignore[attr-defined]
+    assert keyed(client).json()["error"]["code"] == "request_failed"
+    assert platform.paths().count("/internal/reservations") == 1
+
+
+def test_a_refused_reservation_leaves_the_key_usable() -> None:
+    platform = FakePlatform(status=429)
+    client = build(platform, FakeTools())
+    assert keyed(client).status_code == 429
+    platform.status = 201
+    assert keyed(client).status_code == 200

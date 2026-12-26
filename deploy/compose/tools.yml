@@ -4,7 +4,7 @@ services:
       context: ../..
       dockerfile: services/tool-server/Dockerfile
     environment:
-      DATABASE_URL: postgresql://tools:${SERVICE_DB_PASSWORD:?}@postgres:5432/platform
+      DATABASE_URL: postgresql://tools:${TOOLS_DB_PASSWORD:?}@postgres:5432/platform
       PLATFORM_API_URL: http://platform-api:8000
       OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs

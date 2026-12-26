@@ -33,7 +33,11 @@ def require_token(request: Request) -> None:
     if verifier is None:
         raise ApiError(401, "unauthorized", "OIDC authentication is not enabled.")
     token = bearer_token(request.headers.get("Authorization"))
-    check_scope(verifier.verify(token), "chat:use")
+    subject = check_scope(verifier.verify(token), "chat:use").sub
+    wait = request.app.state.rate_limiter.retry_after(subject)
+    if wait:
+        raise ApiError(429, "rate_limited", "Too many requests.", {"Retry-After": str(wait)})
+    request.state.subject = subject
 
 
 def require_api_key(request: Request) -> None:

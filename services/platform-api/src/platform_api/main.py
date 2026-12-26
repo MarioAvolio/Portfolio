@@ -1,8 +1,10 @@
 """HTTP surface of platform-api. Internal only: it is never published."""
 
+import asyncio
+import logging
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Annotated, Any
 
 import asyncpg
@@ -13,6 +15,17 @@ from platform_common.errors import install_error_handlers
 from pydantic import BaseModel, Field
 
 from platform_api.store import Store
+
+SWEEP_SECONDS = 5
+
+
+async def _sweeper(store: Store) -> None:
+    while True:
+        try:
+            await store.sweep()
+        except Exception:
+            logging.getLogger("platform_api").exception("Expiry sweep failed")
+        await asyncio.sleep(SWEEP_SECONDS)
 
 
 class ReservationRequest(BaseModel):
@@ -42,6 +55,8 @@ def _owner(request: Request) -> str:
 
 Db = Annotated[Store, Depends(_store)]
 Owner = Annotated[str, Depends(_owner)]
+# Settlement trusts the agent service alone: the user's token may have expired by then.
+Agent = Depends(require_scope("ledger:write"))
 
 
 def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
@@ -59,7 +74,13 @@ def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
         ) as pool:
             app.state.store = Store(pool)
             await app.state.store.migrate()
-            yield
+            task = asyncio.create_task(_sweeper(app.state.store))
+            try:
+                yield
+            finally:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
     app = FastAPI(title="platform-api", lifespan=lifespan)
     app.state.verifier = checker
@@ -81,13 +102,15 @@ def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
             user, body.idempotency_key, body.model, body.max_input_tokens, body.max_output_tokens
         )
 
-    @app.post("/internal/reservations/{reservation_id}/commit")
-    async def commit(reservation_id: str, body: Usage, user: Owner, store: Db) -> dict[str, int]:
-        return await store.commit(user, reservation_id, body.input_tokens, body.output_tokens)
+    @app.post("/internal/reservations/{reservation_id}/commit", dependencies=[Agent])
+    async def commit(reservation_id: str, body: Usage, store: Db) -> dict[str, int]:
+        return await store.commit(reservation_id, body.input_tokens, body.output_tokens)
 
-    @app.post("/internal/reservations/{reservation_id}/release", status_code=204)
-    async def release(reservation_id: str, user: Owner, store: Db) -> Response:
-        await store.release(user, reservation_id)
+    @app.post(
+        "/internal/reservations/{reservation_id}/release", status_code=204, dependencies=[Agent]
+    )
+    async def release(reservation_id: str, store: Db) -> Response:
+        await store.release(reservation_id)
         return Response(status_code=204)
 
     return app

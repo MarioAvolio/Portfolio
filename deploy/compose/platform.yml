@@ -4,7 +4,7 @@ services:
       context: ../..
       dockerfile: services/platform-api/Dockerfile
     environment:
-      DATABASE_URL: postgresql://platform:${SERVICE_DB_PASSWORD:?}@postgres:5432/platform
+      DATABASE_URL: postgresql://platform:${PLATFORM_DB_PASSWORD:?}@postgres:5432/platform
       OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318

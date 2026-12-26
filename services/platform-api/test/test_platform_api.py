@@ -112,7 +112,8 @@ def test_reserve_commit_writes_one_ledger_row(client: TestClient) -> None:
 def test_release_frees_the_quota_and_blocks_commit(client: TestClient) -> None:
     rid = reserve(client, body()).json()["reservation_id"]
     url = f"/internal/reservations/{rid}"
-    assert client.post(f"{url}/release", headers=headers(BOB)).status_code == 404
+    user_only = {"Authorization": f"Bearer {BOB}|chat:use"}
+    assert client.post(f"{url}/release", headers=user_only).status_code == 403
     assert client.post(f"{url}/release", headers=headers()).status_code == 204
     assert client.post(f"{url}/release", headers=headers()).status_code == 204
     late = client.post(
@@ -176,3 +177,60 @@ def test_settlement_uses_the_membership_held_at_reserve_time(client: TestClient)
         client.post(f"/internal/reservations/{rid}/release", headers=headers()).status_code == 204
     )
     assert counters() == [("bu", 0, 0), ("team", 0, 0), ("user", 0, 0)]
+
+
+def settle(client: TestClient, rid: str, action: str = "commit"):
+    """Settles with the agent's own token only: the user's may have expired by now."""
+    agent = {"Authorization": "Bearer svc|ledger:write"}
+    usage = {"input_tokens": 1, "output_tokens": 1} if action == "commit" else None
+    return client.post(f"/internal/reservations/{rid}/{action}", json=usage, headers=agent)
+
+
+def overdue(rid: str) -> None:
+    sql(
+        "UPDATE platform.reservation SET expires_at = now() - interval '1s' WHERE id = $1",
+        uuid.UUID(rid),
+    )
+
+
+@needs_db
+def test_settlement_needs_no_user_token(client: TestClient) -> None:
+    rid = reserve(client, body()).json()["reservation_id"]
+    assert settle(client, rid).status_code == 200
+    assert settle(client, str(uuid.uuid4())).status_code == 404
+
+
+@needs_db
+def test_expiry_consolidates_once_and_refuses_late_settlement(client: TestClient) -> None:
+    held = reserve(client, body()).json()
+    rid = held["reservation_id"]
+    store = client.app.state.store  # type: ignore[attr-defined]
+    overdue(rid)
+    # Past the deadline nothing settles, even before the sweeper has run.
+    late = settle(client, rid)
+    assert (late.status_code, late.json()["error"]["code"]) == (409, "reservation_expired")
+    assert client.portal is not None
+    assert client.portal.call(store.sweep) == 1
+    assert client.portal.call(store.sweep) == 0
+    assert settle(client, rid).status_code == 409
+    assert settle(client, rid, "release").status_code == 409
+    row = sql("SELECT cost, estimated FROM platform.ledger")
+    assert [tuple(r) for r in row] == [(held["amount"], True)]
+    assert counters() == [(s, held["amount"], 0) for s in ("bu", "team", "user")]
+
+
+@needs_db
+def test_concurrent_settlement_has_one_winner(client: TestClient) -> None:
+    held = [reserve(client, body()).json() for _ in range(10)]
+    store = client.app.state.store  # type: ignore[attr-defined]
+
+    async def race() -> None:
+        calls = [store.commit(h["reservation_id"], 1, 1) for h in held]
+        calls += [store.release(h["reservation_id"]) for h in held]
+        await asyncio.gather(*calls, return_exceptions=True)
+
+    assert client.portal is not None
+    client.portal.call(race)
+    assert all(reserved == 0 for _, _, reserved in counters())
+    spent = sql("SELECT coalesce(sum(cost), 0) AS c FROM platform.ledger")[0]["c"]
+    assert {used for _, used, _ in counters()} == {spent}

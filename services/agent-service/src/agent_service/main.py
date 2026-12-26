@@ -1,6 +1,7 @@
 """POST /api/chat: reserve, run the agent under that budget, settle."""
 
 import asyncio
+import hashlib
 import logging
 import os
 import uuid
@@ -8,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
+import asyncpg
 import httpx
 from fastapi import Depends, FastAPI, Header
 from opentelemetry import trace
@@ -17,6 +19,7 @@ from platform_common.errors import ApiError, install_error_handlers
 from pydantic import BaseModel, Field
 
 from agent_service.budget import BudgetTransport, Meter
+from agent_service.chats import Chat, PgChats
 from agent_service.fake_llm import fake_app
 from agent_service.graph import run_turn
 from agent_service.platform import PlatformClient
@@ -27,6 +30,8 @@ logger = logging.getLogger("agent_service")
 MAX_INPUT_TOKENS = 32_000
 MAX_OUTPUT_PER_CALL = 512
 TURN_SECONDS = 60
+# Past this the earlier runner is gone and its hold is left to the expiry sweeper.
+CLAIM_SECONDS = TURN_SECONDS + 30
 
 
 class ChatRequest(BaseModel):
@@ -40,7 +45,32 @@ def _trace_id() -> str:
     return f"{context.trace_id:032x}" if context.is_valid else uuid.uuid4().hex
 
 
-def create_app(verifier: Any = None, platform: Any = None, tools: Any = None) -> FastAPI:
+async def _replay(ledger: Any, chats: Any, sub: str, key: str, earlier: Chat) -> dict[str, Any]:
+    """Answers a repeated key without a second inference or a second charge."""
+    if earlier.state == "answered":
+        assert earlier.response is not None  # nosec B101
+        usage = None
+        try:
+            usage = await ledger.commit(
+                earlier.reservation_id, earlier.input_tokens, earlier.output_tokens
+            )
+        except ApiError as exc:
+            if exc.code != "reservation_expired":  # expired: already charged in full
+                raise
+        response = earlier.response | {"usage": usage}
+        await chats.done(sub, key, response)
+        return response
+    if earlier.state == "done":
+        assert earlier.response is not None  # nosec B101
+        return earlier.response
+    if earlier.state == "running" and not earlier.overdue:
+        raise ApiError(409, "in_progress", "This request is still running.")
+    raise ApiError(409, "request_failed", "Request already failed; use a new key.")
+
+
+def create_app(
+    verifier: Any = None, platform: Any = None, tools: Any = None, chats: Any = None
+) -> FastAPI:
     """Builds the app; dependencies are injectable for tests."""
     checker = verifier or Verifier(AuthSettings.from_env())
     ledger = platform or PlatformClient(
@@ -53,12 +83,23 @@ def create_app(verifier: Any = None, platform: Any = None, tools: Any = None) ->
     llm_url = os.environ.get("LLM_BASE_URL", "")
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        yield
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if chats is not None:
+            yield
+        else:
+            async with asyncpg.create_pool(
+                os.environ["DATABASE_URL"],
+                server_settings={"search_path": "agent"},
+                command_timeout=10,
+            ) as pool:
+                app.state.chats = PgChats(pool)
+                await app.state.chats.migrate()
+                yield
         await ledger.aclose()
 
     app = FastAPI(title="agent-service", lifespan=lifespan)
     app.state.verifier = checker
+    app.state.chats = chats
     install_error_handlers(app)
     telemetry.setup("agent-service", app)
 
@@ -66,28 +107,30 @@ def create_app(verifier: Any = None, platform: Any = None, tools: Any = None) ->
     async def ping() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/api/chat")
-    async def chat(
-        body: ChatRequest,
-        user: Annotated[Principal, Depends(require_scope("chat:use"))],
-        idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
-    ) -> dict[str, Any]:
-        held = await ledger.reserve(
-            user.token,
-            {
-                "idempotency_key": idempotency_key or uuid.uuid4().hex,
-                "model": body.model,
-                "max_input_tokens": MAX_INPUT_TOKENS,
-                "max_output_tokens": MAX_OUTPUT_PER_CALL * 4,
-            },
-        )
+    async def run(body: ChatRequest, user: Principal, key: str) -> dict[str, Any]:
+        """One owned turn: reserve, infer, store the answer, settle."""
+        store = app.state.chats
+        try:
+            held = await ledger.reserve(
+                user.token,
+                {
+                    "idempotency_key": key,
+                    "model": body.model,
+                    "max_input_tokens": MAX_INPUT_TOKENS,
+                    "max_output_tokens": MAX_OUTPUT_PER_CALL * 4,
+                },
+            )
+        except ApiError:
+            await store.forget(user.sub, key)
+            raise
         if held["state"] != "held":
+            await store.failed(user.sub, key)
             raise ApiError(409, "request_failed", "Request already processed; use a new key.")
+        rid = held["reservation_id"]
         meter = Meter(held["amount"], held["input_rate"], held["output_rate"], MAX_OUTPUT_PER_CALL)
         inner: httpx.AsyncBaseTransport = (
             httpx.AsyncHTTPTransport() if llm_url else httpx.ASGITransport(app=fake_app)
         )
-        usage = None
         try:
             async with asyncio.timeout(TURN_SECONDS):
                 answer, calls = await run_turn(
@@ -98,21 +141,43 @@ def create_app(verifier: Any = None, platform: Any = None, tools: Any = None) ->
                     llm_url or "http://fake-llm/v1",
                     BudgetTransport(meter, inner),
                 )
-        except ApiError:
-            raise
         except Exception as exc:
+            # Whatever was spent is charged; a turn that never reached the model is freed.
+            await store.failed(user.sub, key)
+            if meter.calls:
+                await ledger.commit(rid, meter.input_tokens, meter.output_tokens)
+            else:
+                await ledger.release(rid)
+            if isinstance(exc, ApiError):
+                raise
             if meter.refused:
                 raise ApiError(429, "budget_exceeded", "Turn budget exhausted.") from exc
             logger.exception("Agent turn failed")
             raise ApiError(502, "agent_failed", "The agent could not complete the turn.") from exc
-        finally:
-            # Whatever was spent is charged; a turn that never reached the model is freed.
-            if meter.calls:
-                usage = await ledger.commit(
-                    user.token, held["reservation_id"], meter.input_tokens, meter.output_tokens
-                )
-            else:
-                await ledger.release(user.token, held["reservation_id"])
-        return {"answer": answer, "tool_calls": calls, "usage": usage, "trace_id": _trace_id()}
+        response: dict[str, Any] = {
+            "answer": answer,
+            "tool_calls": calls,
+            "usage": None,
+            "trace_id": _trace_id(),
+        }
+        await store.answered(user.sub, key, rid, meter.input_tokens, meter.output_tokens, response)
+        response["usage"] = await ledger.commit(rid, meter.input_tokens, meter.output_tokens)
+        await store.done(user.sub, key, response)
+        return response
+
+    @app.post("/api/chat")
+    async def chat(
+        body: ChatRequest,
+        user: Annotated[Principal, Depends(require_scope("chat:use"))],
+        idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
+    ) -> dict[str, Any]:
+        key = idempotency_key or uuid.uuid4().hex
+        fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+        earlier = await app.state.chats.claim(user.sub, key, fingerprint, CLAIM_SECONDS)
+        if earlier is None:
+            return await run(body, user, key)
+        if earlier.fingerprint != fingerprint:
+            raise ApiError(409, "idempotency_conflict", "Key reused with another body.")
+        return await _replay(ledger, app.state.chats, user.sub, key, earlier)
 
     return app

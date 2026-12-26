@@ -28,6 +28,14 @@ def _public(row: Any) -> dict[str, Any]:
     }
 
 
+def _uuid(value: str) -> uuid.UUID:
+    """A malformed id behaves like an unknown one."""
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        return uuid.UUID(int=0)
+
+
 class Store:
     """Postgres access for one asyncpg pool."""
 
@@ -123,68 +131,105 @@ class Store:
             return _public(row)
 
     async def commit(
-        self, user_id: str, reservation_id: str, input_tokens: int, output_tokens: int
+        self, reservation_id: str, input_tokens: int, output_tokens: int
     ) -> dict[str, int]:
         """Turns a hold into a ledger row; repeating it returns the same row."""
+        rid = _uuid(reservation_id)
         async with self._pool.acquire() as conn, conn.transaction():
-            held = await self._close(conn, user_id, reservation_id, "committed")
-            if held is None:
+            held = await self._close(conn, rid, "committed")
+            if held["state"] != "committed_now":
                 row = await conn.fetchrow(
                     "SELECT input_tokens, output_tokens, cost FROM ledger "
                     "WHERE reservation_id = $1",
-                    uuid.UUID(reservation_id),
+                    rid,
                 )
-                if row is None:
-                    raise ApiError(409, "reservation_closed", "Reservation is no longer held.")
                 return dict(row)
             price = cost(input_tokens, output_tokens, held["input_rate"], held["output_rate"])
             charged = min(price, held["amount"])
             if price > held["amount"]:
                 await conn.execute(
                     "INSERT INTO audit (action, user_id, detail) VALUES ('overrun', $1, $2)",
-                    uuid.UUID(user_id),
-                    f"reservation={reservation_id} priced={price} reserved={held['amount']}",
+                    held["user_id"],
+                    f"reservation={rid} priced={price} reserved={held['amount']}",
                 )
-            await conn.execute(
-                "INSERT INTO ledger (reservation_id, user_id, team_id, bu_id, model, "
-                "input_tokens, output_tokens, cost) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-                held["id"],
-                held["user_id"],
-                held["team_id"],
-                held["bu_id"],
-                held["model"],
-                input_tokens,
-                output_tokens,
-                charged,
-            )
-            await self._move(conn, held, used=charged)
+            await self._charge(conn, held, input_tokens, output_tokens, charged)
             return {"input_tokens": input_tokens, "output_tokens": output_tokens, "cost": charged}
 
-    async def release(self, user_id: str, reservation_id: str) -> None:
+    async def release(self, reservation_id: str) -> None:
         """Frees a hold; safe to repeat."""
         async with self._pool.acquire() as conn, conn.transaction():
-            held = await self._close(conn, user_id, reservation_id, "released")
-            if held is not None:
+            held = await self._close(conn, _uuid(reservation_id), "released")
+            if held["state"] == "released_now":
                 await self._move(conn, held, used=0)
 
-    async def _close(self, conn: Any, user_id: str, reservation_id: str, state: str) -> Any | None:
-        """Moves a held reservation of this user to a terminal state (one winner)."""
-        try:
-            rid = uuid.UUID(reservation_id)
-        except ValueError:
-            rid = uuid.UUID(int=0)
+    async def sweep(self, limit: int = 100) -> int:
+        """Charges overdue holds at the held amount; returns how many it closed."""
+        closed = 0
+        while closed < limit:
+            async with self._pool.acquire() as conn, conn.transaction():
+                held = await conn.fetchrow(
+                    "UPDATE reservation SET state = 'expired' WHERE id = ("
+                    "SELECT id FROM reservation WHERE state = 'held' AND expires_at <= now() "
+                    "ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *"
+                )
+                if held is None:
+                    return closed
+                await self._charge(
+                    conn,
+                    held,
+                    held["max_input_tokens"],
+                    held["max_output_tokens"],
+                    held["amount"],
+                    estimated=True,
+                )
+            closed += 1
+        return closed
+
+    async def _close(self, conn: Any, rid: uuid.UUID, state: str) -> dict[str, Any]:
+        """Moves a live hold to a terminal state (one winner).
+
+        The returned state is "<state>_now" for the winner and "<state>" for a repeat.
+        """
         row = await conn.fetchrow(
-            "UPDATE reservation SET state = $3 WHERE id = $1 AND user_id = $2 "
-            "AND state = 'held' RETURNING *",
+            "UPDATE reservation SET state = $2 WHERE id = $1 AND state = 'held' "
+            "AND expires_at > now() RETURNING *",
             rid,
-            uuid.UUID(user_id),
             state,
         )
-        if row is None and not await conn.fetchval(
-            "SELECT 1 FROM reservation WHERE id = $1 AND user_id = $2", rid, uuid.UUID(user_id)
-        ):
+        if row is not None:
+            return dict(row) | {"state": f"{state}_now"}
+        row = await conn.fetchrow("SELECT * FROM reservation WHERE id = $1", rid)
+        if row is None:
             raise ApiError(404, "not_found", "No such reservation.")
-        return row
+        if row["state"] == state:
+            return dict(row)
+        if row["state"] in ("held", "expired"):
+            raise ApiError(409, "reservation_expired", "Reservation expired.")
+        raise ApiError(409, "reservation_closed", "Reservation is no longer held.")
+
+    async def _charge(
+        self,
+        conn: Any,
+        held: Any,
+        input_tokens: int,
+        output_tokens: int,
+        charged: int,
+        estimated: bool = False,
+    ) -> None:
+        await conn.execute(
+            "INSERT INTO ledger (reservation_id, user_id, team_id, bu_id, model, input_tokens, "
+            "output_tokens, cost, estimated) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+            held["id"],
+            held["user_id"],
+            held["team_id"],
+            held["bu_id"],
+            held["model"],
+            input_tokens,
+            output_tokens,
+            charged,
+            estimated,
+        )
+        await self._move(conn, held, used=charged)
 
     async def _move(self, conn: Any, held: Any, used: int) -> None:
         for scope, column in (("bu", "bu_id"), ("team", "team_id"), ("user", "user_id")):

@@ -4,6 +4,7 @@ services:
       context: ../..
       dockerfile: services/agent-service/Dockerfile
     environment:
+      DATABASE_URL: postgresql://agent:${AGENT_DB_PASSWORD:?}@postgres:5432/platform
       PLATFORM_API_URL: http://platform-api:8000
       TOOL_SERVER_URL: http://tool-server:8000/mcp
       TOKEN_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/token
@@ -12,6 +13,8 @@ services:
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     depends_on:
+      postgres:
+        condition: service_healthy
       platform-api:
         condition: service_healthy
       tool-server:

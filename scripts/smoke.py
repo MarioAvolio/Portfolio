@@ -10,6 +10,9 @@ import sys
 
 import checks
 
+# Drive docker from the host, so only run when named.
+HOST_ONLY = {"down"}
+
 
 def main() -> int:
     names = sorted(m.name for m in pkgutil.iter_modules(checks.__path__) if m.name != "common")
@@ -17,7 +20,7 @@ def main() -> int:
     parser.add_argument("--only", choices=names)
     only = parser.parse_args().only
     failed = 0
-    for name in [only] if only else names:
+    for name in [only] if only else [n for n in names if n not in HOST_ONLY]:
         try:
             importlib.import_module(f"checks.{name}").run()
         except Exception as exc:  # noqa: BLE001 - report every check, whatever broke it

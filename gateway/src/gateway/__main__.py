@@ -21,6 +21,7 @@ from .webserver.errors import register_exception_handlers
 from .webserver.middleware import RequestIdMiddleware
 from .webserver.routers import alive, api, audit, health, ready, services, status
 from .webserver.stores.audit_store import AuditStore
+from .webserver.stores.rate_limit import RateLimiter
 
 logger = get_logger(__name__)
 
@@ -70,6 +71,8 @@ def get_app(verifier: Any = None) -> FastAPI:
     # AUTH_MODE unset keeps the optional shared-key behaviour.
     if os.environ.get("AUTH_MODE") == "oidc":
         app.state.verifier = verifier or Verifier(AuthSettings.from_env())
+        app.state.rate_limiter = RateLimiter(int(os.environ.get("RATE_LIMIT_PER_MINUTE", "60")))
+        app.state.job_owners = {}
     telemetry.setup("gateway", app)
 
     app.add_middleware(RequestIdMiddleware)

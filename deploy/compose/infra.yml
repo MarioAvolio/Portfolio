@@ -4,7 +4,10 @@ services:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run with --env-file .env.example}
       POSTGRES_DB: platform
-      SERVICE_DB_PASSWORD: ${SERVICE_DB_PASSWORD:?}
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD:?}
+      AGENT_DB_PASSWORD: ${AGENT_DB_PASSWORD:?}
+      TOOLS_DB_PASSWORD: ${TOOLS_DB_PASSWORD:?}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?}
     volumes:
       - ../postgres/init.sql:/docker-entrypoint-initdb.d/1-init.sql:ro
       - ../postgres/seed.sql:/docker-entrypoint-initdb.d/2-seed.sql:ro
@@ -56,6 +59,9 @@ services:
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       KC_HTTP_ENABLED: "true"
       KC_HEALTH_ENABLED: "true"
+      # Substituted into realm.json at import time.
+      AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:?}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:?}
     volumes:
       - ../keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro
     ports:

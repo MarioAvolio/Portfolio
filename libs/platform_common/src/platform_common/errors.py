@@ -10,9 +10,12 @@ from fastapi.responses import JSONResponse
 class ApiError(Exception):
     """An error that maps to a status code and a stable machine-readable code."""
 
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self, status: int, code: str, message: str, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(message)
         self.status, self.code, self.message = status, code, message
+        self.headers = headers
 
 
 def error_response(request: Request, status: int, code: str, message: str) -> JSONResponse:
@@ -27,7 +30,9 @@ def handle_api_errors(app: FastAPI) -> None:
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
-        return error_response(request, exc.status, exc.code, exc.message)
+        response = error_response(request, exc.status, exc.code, exc.message)
+        response.headers.update(exc.headers or {})
+        return response
 
 
 def install_error_handlers(app: FastAPI) -> None:

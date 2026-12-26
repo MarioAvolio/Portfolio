@@ -8,7 +8,7 @@ from platform_common.errors import ApiError
 
 
 class PlatformClient:
-    """Authenticates as agent-service and passes the user's token along."""
+    """Authenticates as agent-service; only a reservation also carries the user's token."""
 
     def __init__(
         self,
@@ -37,12 +37,13 @@ class PlatformClient:
             self._expires = time.monotonic() + data["expires_in"] - 30
         return self._token
 
-    async def _post(self, path: str, user_token: str, body: dict | None = None) -> httpx.Response:
+    async def _post(
+        self, path: str, body: dict | None = None, user_token: str = ""
+    ) -> httpx.Response:
         try:
-            headers = {
-                "Authorization": f"Bearer {await self._service_token()}",
-                "X-User-Token": user_token,
-            }
+            headers = {"Authorization": f"Bearer {await self._service_token()}"}
+            if user_token:
+                headers["X-User-Token"] = user_token
             response = await self._http.post(path, json=body, headers=headers)
         except httpx.HTTPError as exc:
             raise ApiError(503, "service_unavailable", "Platform API unreachable.") from exc
@@ -58,14 +59,14 @@ class PlatformClient:
         return response
 
     async def reserve(self, user_token: str, body: dict[str, Any]) -> dict[str, Any]:
-        return (await self._post("/internal/reservations", user_token, body)).json()
+        return (await self._post("/internal/reservations", body, user_token)).json()
 
+    # Settlement carries no user token: it may have expired while the turn ran.
     async def commit(
-        self, user_token: str, reservation_id: str, input_tokens: int, output_tokens: int
+        self, reservation_id: str, input_tokens: int, output_tokens: int
     ) -> dict[str, int]:
         body = {"input_tokens": input_tokens, "output_tokens": output_tokens}
-        path = f"/internal/reservations/{reservation_id}/commit"
-        return (await self._post(path, user_token, body)).json()
+        return (await self._post(f"/internal/reservations/{reservation_id}/commit", body)).json()
 
-    async def release(self, user_token: str, reservation_id: str) -> None:
-        await self._post(f"/internal/reservations/{reservation_id}/release", user_token)
+    async def release(self, reservation_id: str) -> None:
+        await self._post(f"/internal/reservations/{reservation_id}/release")
