@@ -5,3 +5,4 @@ members = [
     "services/deep-research",
     "services/market-sentinel",
 ]
+exclude = ["libs/*", "services/platform-api", "services/agent-service", "services/tool-server"]

@@ -203,6 +203,8 @@ local/
 .env
 **/.env
 .env.*
+!.env.example
+!.env.lite.example
 *.key
 *.pem
 secrets.*

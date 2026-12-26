@@ -1,50 +1,14 @@
-# Portfolio microservices hub.
-#
-# `docker compose up` starts all four services. The heavyweight services
-# (portfolio-assistant, deep-research, market-sentinel) require API keys in a root .env:
-#
-#   echo "OPENAI_API_KEY=sk-..." > .env
-#
-# docker-compose automatically reads .env from this directory.
-# GATEWAY_API_KEY is optional -- unset means the gateway stays open (local demo mode).
+# Local prototype of a multi-service AI platform. Runtime needs no API keys and no cloud.
+#   docker compose --env-file .env.example up -d --build --wait      (full: Neo4j graph)
+#   docker compose --env-file .env.lite.example up -d --build --wait (lite: graph in Postgres)
+# The files are fake demo values; every published port is bound to 127.0.0.1.
+name: portfolio
 
-services:
-  gateway:
-    build: ./gateway
-    ports:
-      - "8000:8000"
-    environment:
-      ENVIRONMENT: local
-      PORTFOLIO_ASSISTANT_URL: http://portfolio-assistant:5001
-      DEEP_RESEARCH_URL: http://deep-research:5002
-      MARKET_SENTINEL_URL: http://market-sentinel:5003
-      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
-    depends_on:
-      - portfolio-assistant
-      - deep-research
-      - market-sentinel
-
-  portfolio-assistant:
-    build: ./services/portfolio-assistant
-    ports:
-      - "5001:5001"
-    environment:
-      ENVIRONMENT: local
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-
-  deep-research:
-    build: ./services/deep-research
-    ports:
-      - "5002:5002"
-    environment:
-      ENVIRONMENT: local
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-
-  market-sentinel:
-    build: ./services/market-sentinel
-    ports:
-      - "5003:5003"
-    environment:
-      ENVIRONMENT: local
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      SERPER_API_KEY: ${SERPER_API_KEY:-}
+include:
+  - deploy/compose/infra.yml
+  - deploy/compose/gateway.yml
+  - deploy/compose/platform.yml
+  - deploy/compose/agent.yml
+  - deploy/compose/tools.yml
+  - deploy/compose/worker.yml
+  - deploy/compose/legacy.yml
