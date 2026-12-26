@@ -56,5 +56,6 @@ async def platform_read(request: Request) -> Response:
 
 
 @router.put("/api/admin/limits", dependencies=[Depends(require_user)])
+@router.post("/api/documents", status_code=202, dependencies=[Depends(require_user)])
 async def platform_write(request: Request, payload: Annotated[dict[str, Any], Body()]) -> Response:
     return await _forward(request, _platform(), "Platform API", payload)

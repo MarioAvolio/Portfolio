@@ -1,14 +1,17 @@
 """Reservation rules against a real Postgres (TEST_DB_DSN), skipped without one."""
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import asyncpg
 import pytest
 from fastapi.testclient import TestClient
 from platform_common.auth import Principal
+from platform_common.blobstore import BlobStore
 from platform_common.errors import ApiError
 
 from platform_api.main import create_app
@@ -279,3 +282,26 @@ def test_admin_changes_limits_but_not_below_usage(client: TestClient) -> None:
     assert sql("SELECT action FROM platform.audit")[0]["action"] == "limit_changed"
     missing = change | {"scope_id": str(uuid.uuid4())}
     assert client.put("/api/admin/limits", json=missing, headers=ADMIN).status_code == 404
+
+
+@needs_db
+def test_upload_stores_the_file_and_queues_ingestion_once(tmp_path: Path) -> None:
+    sql("DROP SCHEMA IF EXISTS platform CASCADE")
+    sql("CREATE SCHEMA platform")
+    blobs = BlobStore(str(tmp_path))
+    app = create_app(dsn=DSN, verifier=FakeVerifier(), blobs=blobs)
+    writer = {"Authorization": f"Bearer {ALICE}|docs:write"}
+    with TestClient(app) as client:
+        document = {"name": "notes.md", "content": "[[Atlas]] notes"}
+        assert client.post("/api/documents", json=document, headers=READER).status_code == 403
+        traversal = document | {"name": "../x.md"}
+        assert client.post("/api/documents", json=traversal, headers=writer).status_code == 422
+        big = document | {"content": "\u00e8" * 600_000}
+        assert client.post("/api/documents", json=big, headers=writer).status_code == 413
+        assert list(tmp_path.iterdir()) == []
+        reply = client.post("/api/documents", json=document, headers=writer)
+        assert (reply.status_code, reply.json()) == (202, {"doc_id": "notes"})
+    rows = sql("SELECT type, team_id, payload FROM platform.outbox")
+    assert [(r["type"], r["team_id"]) for r in rows] == [("document.ingest.requested", TEAM)]
+    key = json.loads(rows[0]["payload"])["blob_key"]
+    assert blobs.get(key) == b"[[Atlas]] notes"

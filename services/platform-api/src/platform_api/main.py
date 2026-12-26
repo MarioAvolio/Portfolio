@@ -18,7 +18,9 @@ from platform_common.auth import (
     check_scope,
     require_scope,
 )
-from platform_common.errors import install_error_handlers
+from platform_common.blobstore import BlobStore
+from platform_common.errors import ApiError, install_error_handlers
+from platform_common.events import relay
 from pydantic import BaseModel, Field
 
 from platform_api.store import Store
@@ -40,6 +42,14 @@ class ReservationRequest(BaseModel):
     model: str
     max_input_tokens: int = Field(ge=0, le=1_000_000)
     max_output_tokens: int = Field(ge=0, le=1_000_000)
+
+
+MAX_DOCUMENT_BYTES = 1_000_000
+
+
+class Document(BaseModel):
+    name: str = Field(max_length=100, pattern=r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.(md|txt)$")
+    content: str = Field(min_length=1, max_length=MAX_DOCUMENT_BYTES)
 
 
 class LimitChange(BaseModel):
@@ -72,7 +82,7 @@ Owner = Annotated[str, Depends(_owner)]
 Agent = Depends(require_scope("ledger:write"))
 
 
-def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
+def create_app(dsn: str | None = None, verifier: Any = None, blobs: Any = None) -> FastAPI:
     """Builds the app; refuses to start without identity settings."""
     checker = verifier or Verifier(AuthSettings.from_env())
 
@@ -87,16 +97,21 @@ def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
         ) as pool:
             app.state.store = Store(pool)
             await app.state.store.migrate()
-            task = asyncio.create_task(_sweeper(app.state.store))
+            tasks = [asyncio.create_task(_sweeper(app.state.store))]
+            amqp = os.environ.get("AMQP_URL")
+            if amqp:
+                tasks.append(asyncio.create_task(relay(app.state.store.pool, amqp)))
             try:
                 yield
             finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+                for task in tasks:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
 
     app = FastAPI(title="platform-api", lifespan=lifespan)
     app.state.verifier = checker
+    documents = blobs or BlobStore()
     install_error_handlers(app)
     telemetry.setup("platform-api", app)
 
@@ -145,5 +160,17 @@ def create_app(dsn: str | None = None, verifier: Any = None) -> FastAPI:
     async def set_limit(body: LimitChange, admin: Admin, store: Db) -> Response:
         await store.set_limit(admin.sub, body.scope, body.scope_id, body.amount)
         return Response(status_code=204)
+
+    Writer = Annotated[Principal, Depends(require_scope("docs:write"))]
+
+    @app.post("/api/documents", status_code=202)
+    async def upload(body: Document, user: Writer, store: Db) -> dict[str, str]:
+        data = body.content.encode("utf-8")
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raise ApiError(413, "too_large", "Document exceeds 1 MB.")
+        await store.whoami(user.sub)  # no file is written for an unknown user
+        doc_id = body.name.rsplit(".", 1)[0]
+        await store.add_document(user.sub, doc_id, documents.put(data))
+        return {"doc_id": doc_id}
 
     return app

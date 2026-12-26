@@ -8,5 +8,7 @@ COPY services/platform-api/pyproject.toml services/platform-api/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY services/platform-api/src ./src
 RUN uv sync --frozen --no-dev
+# The upload volume takes its ownership from the image that mounts it first.
+RUN mkdir -p /data/blobs && chown nobody /data/blobs
 USER nobody
 CMD [".venv/bin/uvicorn", "platform_api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

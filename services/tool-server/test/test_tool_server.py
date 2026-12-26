@@ -10,8 +10,9 @@ import asyncpg
 import pytest
 from fastapi.testclient import TestClient
 from platform_common.auth import Principal
-from platform_common.embeddings import embed
+from platform_common.embeddings import embed, to_pgvector
 from platform_common.errors import ApiError
+from platform_common.graph import PgGraph
 
 from tool_server.main import create_app, platform_team_of
 from tool_server.search import PgSearch
@@ -98,7 +99,27 @@ def test_vector_search_is_scoped_to_the_team() -> None:
             values = [float(v) for v in row["e"].strip("[]").split(",")]
             assert values == pytest.approx(embed(row["content"]), abs=1e-5)
         async with asyncpg.create_pool(DSN) as pool:
-            search = PgSearch(pool)
+            await pool.execute(
+                "INSERT INTO rag.entity VALUES ($1,'orion-release','atlas'), "
+                "($1,'orion-release','beacon'), ($1,'restarts','beacon')",
+                "00000000-0000-4000-9000-000000000001",
+            )
+            await pool.execute(
+                "INSERT INTO rag.chunk SELECT team_id, 'restarts', 0, 'Fridays.', embedding "
+                "FROM rag.chunk WHERE doc_id = 'vega-oncall'"
+            )
+            await pool.execute(
+                "UPDATE rag.chunk SET team_id = $1, embedding = $2::vector WHERE doc_id = 'restarts'",
+                "00000000-0000-4000-9000-000000000001",
+                to_pgvector(embed("Fridays.")),
+            )
+            search = PgSearch(pool, PgGraph(pool))
+            linked = await search.search("00000000-0000-4000-9000-000000000001", "atlas")
+            assert [(h["doc_id"], h["via"]) for h in linked] == [
+                ("orion-release", "graph"),
+                ("restarts", "graph"),
+            ]
+            assert await search.search("00000000-0000-4000-9000-000000000002", "atlas") == []
             hits = await search.search("00000000-0000-4000-9000-000000000001", "release checklist")
             other = await search.search("00000000-0000-4000-9000-000000000002", "release checklist")
         assert [h["doc_id"] for h in hits] == ["orion-release"]

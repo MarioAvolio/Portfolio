@@ -7,6 +7,7 @@ from typing import Any
 
 import asyncpg
 from platform_common.errors import ApiError
+from platform_common.events import OUTBOX_SQL, emit
 
 TTL_SECONDS = 120
 
@@ -46,6 +47,27 @@ class Store:
         """Creates the tables and demo rows; safe to run on every start."""
         async with self._pool.acquire() as conn:
             await conn.execute((Path(__file__).parent / "schema.sql").read_text("utf-8"))
+            await conn.execute(OUTBOX_SQL)
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        return self._pool
+
+    async def add_document(self, user_id: str, doc_id: str, blob_key: str) -> None:
+        """Queues ingestion for the uploader's team and records who did it."""
+        who = await self.whoami(user_id)
+        async with self._pool.acquire() as conn, conn.transaction():
+            await emit(
+                conn,
+                "document.ingest.requested",
+                who["team_id"],
+                {"doc_id": doc_id, "blob_key": blob_key},
+            )
+            await conn.execute(
+                "INSERT INTO audit (action, user_id, detail) VALUES ('document_uploaded', $1, $2)",
+                uuid.UUID(user_id),
+                f"doc={doc_id}",
+            )
 
     async def whoami(self, user_id: str) -> dict[str, str]:
         """Identity of a token subject, or 403 when the platform does not know it."""

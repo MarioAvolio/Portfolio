@@ -6,10 +6,16 @@ services:
     environment:
       DATABASE_URL: postgresql://tools:${TOOLS_DB_PASSWORD:?}@postgres:5432/platform
       PLATFORM_API_URL: http://platform-api:8000
+      GRAPH_BACKEND: ${GRAPH_BACKEND:?}
+      NEO4J_URL: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-demo-graph-password}
       OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     depends_on:
+      neo4j:
+        condition: service_healthy
+        required: false
       postgres:
         condition: service_healthy
       platform-api:

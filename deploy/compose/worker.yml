@@ -6,8 +6,16 @@ services:
     environment:
       DATABASE_URL: postgresql://worker:${WORKER_DB_PASSWORD:?}@postgres:5432/platform
       AMQP_URL: amqp://platform:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/
+      GRAPH_BACKEND: ${GRAPH_BACKEND:?}
+      NEO4J_URL: bolt://neo4j:7687
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-demo-graph-password}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    volumes:
+      - blobs:/data/blobs
     depends_on:
+      neo4j:
+        condition: service_healthy
+        required: false
       postgres:
         condition: service_healthy
       rabbitmq:
@@ -24,3 +32,6 @@ services:
 networks:
   default:
     internal: ${OFFLINE:-false}
+
+volumes:
+  blobs:

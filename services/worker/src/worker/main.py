@@ -7,10 +7,13 @@ from pathlib import Path
 
 import aio_pika
 import asyncpg
+from platform_common.blobstore import BlobStore
 from platform_common.events import declare
+from platform_common.graph import graph_store
 
 from worker.core import SCHEMA, consume
 from worker.email import email_handler
+from worker.ingest import ingest_handler
 
 HEARTBEAT = Path(os.environ.get("HEARTBEAT_FILE", "/tmp/worker-alive"))  # nosec B108 - liveness marker only
 
@@ -30,6 +33,8 @@ async def run() -> None:
             host = os.environ.get("SMTP_HOST", "mailpit")
             port = int(os.environ.get("SMTP_PORT", "1025"))
             await consume(channel, pool, "email", email_handler(host, port))
+            ingest = ingest_handler(BlobStore(), graph_store(pool))
+            await consume(channel, pool, "ingest", ingest)
             while True:
                 if not connection.is_closed:
                     HEARTBEAT.touch()

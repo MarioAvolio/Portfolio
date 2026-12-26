@@ -5,11 +5,16 @@ services:
       dockerfile: services/platform-api/Dockerfile
     environment:
       DATABASE_URL: postgresql://platform:${PLATFORM_DB_PASSWORD:?}@postgres:5432/platform
+      AMQP_URL: amqp://platform:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/
       OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    volumes:
+      - blobs:/data/blobs
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
       keycloak:
         condition: service_healthy
@@ -23,3 +28,6 @@ services:
 networks:
   default:
     internal: ${OFFLINE:-false}
+
+volumes:
+  blobs:

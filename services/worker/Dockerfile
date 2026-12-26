@@ -8,5 +8,7 @@ COPY services/worker/pyproject.toml services/worker/uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY services/worker/src ./src
 RUN uv sync --frozen --no-dev
+# The upload volume takes its ownership from the image that mounts it first.
+RUN mkdir -p /data/blobs && chown nobody /data/blobs
 USER nobody
 CMD [".venv/bin/python", "-m", "worker.main"]

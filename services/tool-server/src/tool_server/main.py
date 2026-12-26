@@ -13,6 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from platform_common import telemetry
 from platform_common.auth import AuthSettings, Verifier, bearer_token, check_scope
 from platform_common.errors import ApiError, error_response, install_error_handlers
+from platform_common.graph import graph_store
 
 from tool_server.search import PgSearch
 
@@ -69,7 +70,7 @@ def create_app(verifier: Any = None, backend: Any = None, team_of: TeamOf | None
                 yield
                 return
             async with asyncpg.create_pool(os.environ["DATABASE_URL"], command_timeout=10) as pool:
-                state["backend"] = PgSearch(pool)
+                state["backend"] = PgSearch(pool, graph_store(pool))
                 yield
 
     app = FastAPI(title="tool-server", lifespan=lifespan)
