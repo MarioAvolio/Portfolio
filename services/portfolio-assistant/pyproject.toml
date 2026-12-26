@@ -10,6 +10,13 @@ dependencies = [
     "pydantic>=2.7",
     "httpx>=0.27",
     "pyyaml>=6.0",
+]
+
+# Optional local-embeddings backend (PORTFOLIO_ASSISTANT_EMBEDDINGS=hf). Heavy (torch);
+# install with: uv sync --extra hf
+[project.optional-dependencies]
+# The real AI stack; demo mode and the tests run without it.
+ai = [
     "langchain-core>=0.3",
     "langchain-community>=0.3",
     "langchain-chroma>=0.2",
@@ -18,10 +25,6 @@ dependencies = [
     "chromadb>=0.5",
     "tqdm>=4.66",
 ]
-
-# Optional local-embeddings backend (PORTFOLIO_ASSISTANT_EMBEDDINGS=hf). Heavy (torch);
-# install with: uv sync --extra hf
-[project.optional-dependencies]
 hf = [
     "langchain-huggingface>=0.1",
     "sentence-transformers>=3.0",

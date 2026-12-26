@@ -6,6 +6,8 @@ app -- and the probe tests -- importable without the ML stack, and lets the
 service degrade gracefully (``503``) when it is not configured.
 """
 
+import os
+
 from portfolio_assistant.webserver import Configs, get_logger
 from portfolio_assistant.webserver.errors import RagUnavailableError
 
@@ -40,9 +42,17 @@ class RagService:
     def answer(self, question: str) -> tuple[str, list[str]]:
         """Answers ``question`` and returns the answer plus its sources.
 
+        In demo mode (``DEMO_MODE=true`` environment variable) returns a
+        canned answer starting with ``[demo]`` and tied to the input question,
+        without importing or using the AI pipeline.
+
         Raises:
             RagUnavailableError: If the pipeline cannot be built or queried.
         """
+        if os.getenv("DEMO_MODE") == "true":
+            canned = f"[demo] answer to: {question}"
+            return canned, ["demo-profile.md"]
+
         try:
             answer, docs = self._pipeline().answer_question(question)
         except RagUnavailableError:

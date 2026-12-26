@@ -1,1 +1,49 @@
-services: {}
+# The three original services: demo mode, reachable only by the gateway.
+x-demo-env: &demo
+  ENVIRONMENT: local
+  DEMO_MODE: "true"
+  OTEL_SDK_DISABLED: "true"
+  CREWAI_DISABLE_TELEMETRY: "true"
+  OPENAI_AGENTS_DISABLE_TRACING: "1"
+  ANONYMIZED_TELEMETRY: "False"
+
+services:
+  portfolio-assistant:
+    build: ../../services/portfolio-assistant
+    environment:
+      <<: *demo
+    networks: [legacy]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5001/ping', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 256m
+
+  deep-research:
+    build: ../../services/deep-research
+    environment:
+      <<: *demo
+    networks: [legacy]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5002/ping', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 256m
+
+  market-sentinel:
+    build: ../../services/market-sentinel
+    environment:
+      <<: *demo
+    networks: [legacy]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5003/ping', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 256m
+
+networks:
+  legacy:
+    internal: ${OFFLINE:-false}

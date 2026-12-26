@@ -1,5 +1,7 @@
 """Business logic for the deep-research service."""
 
+import os
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import BackgroundTasks
@@ -39,6 +41,9 @@ class ResearchService:
         Raises:
             ResearchUnavailableError: If the workflow cannot run.
         """
+        if os.getenv("DEMO_MODE") == "true":
+            return f"[demo] research report for: {query}"
+
         try:
             from deep_research.ai.research_manager import ResearchManager
 
@@ -90,10 +95,19 @@ class ResearchService:
             job_id: Job to update.
             query: Research question.
         """
+        if os.getenv("DEMO_MODE") == "true":
+            await self._job_store.update_status(job_id, JobStatus.running)
+            for agent, action in (("planner", "planned"), ("writer", "wrote about")):
+                step = ResearchStep(
+                    agent=agent, content=f"[demo] {action}: {query}", timestamp=datetime.now(UTC)
+                )
+                await self._job_store.add_step(job_id, step)
+            await self._job_store.set_result(job_id, f"[demo] research report for: {query}")
+            await self._job_store.update_status(job_id, JobStatus.done)
+            return
+
         await self._job_store.update_status(job_id, JobStatus.running)
         try:
-            from datetime import UTC, datetime
-
             from deep_research.ai.research_manager import ResearchManager
 
             async for event in ResearchManager().run(query):

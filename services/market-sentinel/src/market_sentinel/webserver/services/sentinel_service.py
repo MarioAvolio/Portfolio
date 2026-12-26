@@ -1,6 +1,7 @@
 """Business logic for the market-sentinel service."""
 
 import asyncio
+import os
 from uuid import uuid4
 
 from fastapi import BackgroundTasks
@@ -84,6 +85,19 @@ class SentinelService:
             product: Product being analysed.
             competitors: Competitor names.
         """
+        if os.getenv("DEMO_MODE") == "true":
+            await self._job_store.update_status(job_id, JobStatus.running)
+            rivals = ", ".join(competitors)
+            canned_swot = (
+                f"[demo] SWOT analysis for {product}\n\n"
+                f"- Strengths: clear use case\n- Weaknesses: narrow scope\n"
+                f"- Opportunities: new integrations\n- Threats: {rivals}\n"
+            )
+            await self._job_store.set_result(job_id, canned_swot)
+            await self._report_store.save(job_id, product, competitors, canned_swot)
+            await self._job_store.update_status(job_id, JobStatus.done)
+            return
+
         await self._job_store.update_status(job_id, JobStatus.running)
         try:
             from market_sentinel.ai.crew import SentinelCrew

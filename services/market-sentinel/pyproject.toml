@@ -10,13 +10,16 @@ dependencies = [
     "pydantic>=2.9",
     "pyyaml>=6.0",
     "httpx>=0.28",
-    "crewai>=0.130.0",
-    "crewai-tools>=0.45.0",
     "sqlalchemy[asyncio]>=2.0",
     "aiosqlite>=0.19",
 ]
 
 [project.optional-dependencies]
+# The real AI stack; demo mode and the tests run without it.
+ai = [
+    "crewai>=0.130.0",
+    "crewai-tools>=0.45.0",
+]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
