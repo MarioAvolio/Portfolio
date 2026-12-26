@@ -32,7 +32,7 @@ class RagService:
                 from portfolio_assistant.ai.pipeline import build_rag
 
                 RagService._rag = build_rag(self._configs)
-            except Exception as exc:  # noqa: BLE001 - normalised into a domain error
+            except Exception as exc:
                 logger.exception("Failed to build the RAG pipeline")
                 raise RagUnavailableError(detail=str(exc)) from exc
         return RagService._rag
@@ -47,7 +47,7 @@ class RagService:
             answer, docs = self._pipeline().answer_question(question)
         except RagUnavailableError:
             raise
-        except Exception as exc:  # noqa: BLE001 - normalised into a domain error
+        except Exception as exc:
             logger.exception("RAG query failed")
             raise RagUnavailableError(detail=str(exc)) from exc
         sources = [doc.metadata.get("source", "") for doc in docs]

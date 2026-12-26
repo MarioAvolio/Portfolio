@@ -22,7 +22,7 @@ class _RequestIdFilter(logging.Filter):
     """Injects the current request id into each log record."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        setattr(record, "request_id", request_id_ctx.get())
+        record.request_id = request_id_ctx.get()
         return True
 
 

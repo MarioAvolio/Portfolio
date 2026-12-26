@@ -47,7 +47,7 @@ class ResearchService:
                 if event["type"] == "report":
                     report = event["content"]
             return report
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Research workflow failed")
             raise ResearchUnavailableError(detail=str(exc)) from exc
 
@@ -107,7 +107,7 @@ class ResearchService:
                 elif event["type"] == "report":
                     await self._job_store.set_result(job_id, event["content"])
             await self._job_store.update_status(job_id, JobStatus.done)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Background research job %s failed", job_id)
             await self._job_store.set_error(job_id, str(exc))
             await self._job_store.update_status(job_id, JobStatus.failed)

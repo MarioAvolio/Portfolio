@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install minimal toolchain
-        run: pip install fastapi "uvicorn[standard]" pydantic httpx pytest ruff bandit pyyaml "sqlalchemy[asyncio]" aiosqlite
+        run: pip install fastapi "uvicorn[standard]" pydantic httpx pytest ruff==0.17.8 bandit pyyaml "sqlalchemy[asyncio]" aiosqlite
       - name: Lint
         run: ruff check .
       - name: Format check
