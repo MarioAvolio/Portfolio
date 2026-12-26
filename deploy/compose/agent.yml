@@ -9,6 +9,8 @@ services:
       TOOL_SERVER_URL: http://tool-server:8000/mcp
       TOKEN_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/token
       AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:?}
+      COORDINATOR_SECRET: ${COORDINATOR_SECRET:?}
+      DELEGATION_CLIENT_SECRET: ${DELEGATION_CLIENT_SECRET:?}
       OIDC_ISSUER: http://127.0.0.1:8080/realms/demo
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318

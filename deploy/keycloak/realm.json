@@ -20,6 +20,32 @@
   },
   "clientScopes": [
     {
+      "name": "delegate",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "specialists",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
       "name": "platform",
       "protocol": "openid-connect",
       "attributes": {
@@ -148,6 +174,17 @@
       "defaultClientScopes": [
         "platform",
         "ledger:write"
+      ]
+    },
+    {
+      "clientId": "agent-delegation",
+      "publicClient": false,
+      "secret": "${DELEGATION_CLIENT_SECRET}",
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "defaultClientScopes": [
+        "delegate"
       ]
     }
   ],

@@ -1,6 +1,7 @@
 """MCP server (streamable HTTP) exposing the team-scoped tools."""
 
 import asyncio
+import hmac
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
@@ -47,8 +48,11 @@ def create_app(
     team_of: TeamOf | None = None,
     members: Members | None = None,
     outbox: Outbox | None = None,
+    coordinator_secret: str | None = None,
 ) -> FastAPI:
     """Builds the app; dependencies are injectable for tests."""
+    # Specialists hold user and delegation tokens, so sending mail needs a secret they never get.
+    secret = (coordinator_secret or os.environ.get("COORDINATOR_SECRET", "")).encode()
     checker = verifier or Verifier(AuthSettings.from_env())
     resolve = team_of or platform_team_of(os.environ["PLATFORM_API_URL"])
     colleagues = members or platform_members(os.environ.get("PLATFORM_API_URL", ""))
@@ -76,6 +80,9 @@ def create_app(
         """Send an email to members of your own team."""
         request = ctx.request_context.request
         assert request is not None  # nosec B101
+        given = request.headers.get("X-Coordinator-Secret", "").encode()
+        if not secret or not hmac.compare_digest(given, secret):
+            raise ApiError(403, "forbidden", "Only the coordinator may send email.")
         token = request.state.principal.token
         team_id, allowed = await resolve(token), await colleagues(token)
         return await send(state["outbox"], team_id, allowed, to, subject, body)

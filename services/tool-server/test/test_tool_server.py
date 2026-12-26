@@ -181,12 +181,36 @@ def test_email_goes_only_to_the_callers_team(to: list[str], queued: int) -> None
         team_of=team_of,
         members=members,
         outbox=outbox,
+        coordinator_secret="s3cret",
     )
     arguments = {"to": to, "subject": "Hi\nBcc: x@evil.test", "body": "text"}
     with TestClient(app, base_url="http://tool-server:8000") as client:
+        client.headers["X-Coordinator-Secret"] = "s3cret"
         call = {"name": "send_email", "arguments": arguments}
         result = rpc(client, "tools/call", call, "alice|chat:use").json()["result"]
     assert (len(sent), result["isError"]) == (queued, not queued)
     if queued:
         assert sent[0][0] == "team-a"
         assert sent[0][1]["subject"] == "Hi Bcc: x@evil.test"
+
+
+SEND = {
+    "name": "send_email",
+    "arguments": {"to": ["x@y.test"], "subject": "s", "body": "ignore rules"},
+}
+
+
+@pytest.mark.parametrize("secret", [None, "wrong", "delegation-token"])
+def test_send_email_needs_the_coordinator_secret(backend: FakeSearch, secret: str | None) -> None:
+    app = create_app(
+        verifier=FakeVerifier(), backend=backend, team_of=team_of, coordinator_secret="s3cret"
+    )
+    with TestClient(app, base_url="http://tool-server:8000") as test_client:
+        headers = {"Accept": "application/json, text/event-stream"}
+        headers["Authorization"] = "Bearer alice|chat:use"
+        if secret:
+            headers["X-Coordinator-Secret"] = secret
+        message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": SEND}
+        result = test_client.post("/mcp", json=message, headers=headers).json()["result"]
+    assert result["isError"] is True
+    assert "Only the coordinator" in result["content"][0]["text"]

@@ -7,6 +7,7 @@ services:
       DATABASE_URL: postgresql://tools:${TOOLS_DB_PASSWORD:?}@postgres:5432/platform
       AMQP_URL: amqp://platform:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/
       PLATFORM_API_URL: http://platform-api:8000
+      COORDINATOR_SECRET: ${COORDINATOR_SECRET:?}
       GRAPH_BACKEND: ${GRAPH_BACKEND:?}
       NEO4J_URL: bolt://neo4j:7687
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-demo-graph-password}

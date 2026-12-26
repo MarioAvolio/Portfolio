@@ -62,6 +62,7 @@ services:
       KC_HEALTH_ENABLED: "true"
       # Substituted into realm.json at import time.
       AGENT_CLIENT_SECRET: ${AGENT_CLIENT_SECRET:?}
+      DELEGATION_CLIENT_SECRET: ${DELEGATION_CLIENT_SECRET:?}
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:?}
     volumes:
       - ../keycloak/realm.json:/opt/keycloak/data/import/realm.json:ro

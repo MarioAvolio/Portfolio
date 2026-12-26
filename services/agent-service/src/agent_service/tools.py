@@ -1,6 +1,7 @@
 """MCP client. Every call carries the end user's token, so the tool server decides access."""
 
 import json
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -55,13 +56,17 @@ def clip_result(text: str, limit: int = MAX_RESULT_CHARS) -> str:
 class McpTools:
     """Tools served over MCP streamable HTTP."""
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, secret: str | None = None) -> None:
         self._url = url
+        self._secret = secret or os.environ.get("COORDINATOR_SECRET", "")
         self._specs: list[ToolSpec] | None = None
 
     @asynccontextmanager
-    async def _session(self, token: str) -> AsyncIterator[ClientSession]:
+    async def _session(self, token: str, tool: str = "") -> AsyncIterator[ClientSession]:
         headers = {"Authorization": f"Bearer {token}"}
+        # Only the call that needs the credential carries it.
+        if tool == "send_email" and self._secret:
+            headers["X-Coordinator-Secret"] = self._secret
         async with (
             streamablehttp_client(self._url, headers=headers, timeout=10) as (
                 read,
@@ -86,7 +91,7 @@ class McpTools:
     async def call(self, name: str, args: dict[str, Any], token: str) -> str:
         """Returns the result as a JSON array string, or an error text for the model."""
         try:
-            async with self._session(token) as session:
+            async with self._session(token, name) as session:
                 result = await session.call_tool(name, args)
         except Exception as exc:
             raise ApiError(503, "service_unavailable", "Tool server unreachable.") from exc
