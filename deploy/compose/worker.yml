@@ -1,1 +1,26 @@
-services: {}
+services:
+  worker:
+    build:
+      context: ../..
+      dockerfile: services/worker/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://worker:${WORKER_DB_PASSWORD:?}@postgres:5432/platform
+      AMQP_URL: amqp://platform:${RABBITMQ_PASSWORD:?}@rabbitmq:5672/
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(time.time()-os.path.getmtime('/tmp/worker-alive')>30)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 256m
+
+networks:
+  default:
+    internal: ${OFFLINE:-false}

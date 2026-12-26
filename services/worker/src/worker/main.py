@@ -1,0 +1,41 @@
+"""Worker process: one consumer per queue, plus a heartbeat file for the healthcheck."""
+
+import asyncio
+import logging
+import os
+from pathlib import Path
+
+import aio_pika
+import asyncpg
+from platform_common.events import declare
+
+from worker.core import SCHEMA, consume
+from worker.email import email_handler
+
+HEARTBEAT = Path(os.environ.get("HEARTBEAT_FILE", "/tmp/worker-alive"))  # nosec B108 - liveness marker only
+
+
+async def run() -> None:
+    async with asyncpg.create_pool(
+        os.environ["DATABASE_URL"],
+        server_settings={"search_path": "worker,public"},
+        command_timeout=10,
+    ) as pool:
+        await pool.execute(SCHEMA)
+        connection = await aio_pika.connect_robust(os.environ["AMQP_URL"])
+        async with connection:
+            channel = await connection.channel(publisher_confirms=True)
+            await channel.set_qos(prefetch_count=4)
+            await declare(channel)
+            host = os.environ.get("SMTP_HOST", "mailpit")
+            port = int(os.environ.get("SMTP_PORT", "1025"))
+            await consume(channel, pool, "email", email_handler(host, port))
+            while True:
+                if not connection.is_closed:
+                    HEARTBEAT.touch()
+                await asyncio.sleep(5)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    asyncio.run(run())

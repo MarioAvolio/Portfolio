@@ -11,7 +11,7 @@ import sys
 import checks
 
 # Drive docker from the host, so only run when named.
-HOST_ONLY = {"down"}
+HOST_ONLY = {"down", "events"}
 
 
 def main() -> int:
