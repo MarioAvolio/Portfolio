@@ -23,6 +23,14 @@ class ToolSpec:
 MAX_RESULT_CHARS = 2000
 
 
+def _shorten(value: object, width: int) -> object:
+    if isinstance(value, dict):
+        return {k: _shorten(v, width) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_shorten(v, width) for v in value[:width]]
+    return value[:width] if isinstance(value, str) else value
+
+
 def clip_result(text: str, limit: int = MAX_RESULT_CHARS) -> str:
     """Shortens a tool result; a JSON array stays valid because its string fields are cut."""
     if len(text) <= limit:
@@ -35,15 +43,8 @@ def clip_result(text: str, limit: int = MAX_RESULT_CHARS) -> str:
         return text[:limit]
     width = limit
     while True:
-        cut = json.dumps(
-            [
-                {k: v[:width] if isinstance(v, str) else v for k, v in item.items()}
-                if isinstance(item, dict)
-                else item
-                for item in items
-            ]
-        )
-        if len(cut) <= limit:
+        cut = json.dumps([_shorten(item, width) for item in items])
+        if len(cut) <= limit or not items:
             return cut
         if width > 80:
             width //= 2

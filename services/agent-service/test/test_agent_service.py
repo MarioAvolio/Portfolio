@@ -324,3 +324,9 @@ def test_a_long_tool_result_is_cut_but_stays_valid_json(hits: int) -> None:
 @pytest.mark.parametrize("engine", [graph, maf])
 def test_both_engines_share_the_cut(engine: Any) -> None:
     assert engine.clip_result is clip_result
+
+
+def test_clip_result_cuts_nested_values_and_stops_on_tiny_limit() -> None:
+    raw = json.dumps([{"meta": {"text": "x" * 5000}}])
+    assert json.loads(clip_result(raw, 2000))[0]["meta"]["text"].startswith("x")
+    assert clip_result(raw, 1) == "[]"
