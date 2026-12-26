@@ -1,5 +1,6 @@
 """MCP client. Every call carries the end user's token, so the tool server decides access."""
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,6 +18,37 @@ class ToolSpec:
     name: str
     description: str
     schema: dict[str, Any]
+
+
+MAX_RESULT_CHARS = 2000
+
+
+def clip_result(text: str, limit: int = MAX_RESULT_CHARS) -> str:
+    """Shortens a tool result; a JSON array stays valid because its string fields are cut."""
+    if len(text) <= limit:
+        return text
+    try:
+        items = json.loads(text)
+    except ValueError:
+        return text[:limit]
+    if not isinstance(items, list):
+        return text[:limit]
+    width = limit
+    while True:
+        cut = json.dumps(
+            [
+                {k: v[:width] if isinstance(v, str) else v for k, v in item.items()}
+                if isinstance(item, dict)
+                else item
+                for item in items
+            ]
+        )
+        if len(cut) <= limit:
+            return cut
+        if width > 80:
+            width //= 2
+        else:
+            items = items[:-1]
 
 
 class McpTools:

@@ -7,9 +7,7 @@ import openai
 from agent_framework import Agent, FunctionTool, MiddlewareTermination
 from agent_framework.openai import OpenAIChatCompletionClient
 
-from agent_service.tools import ToolSpec
-
-MAX_RESULT_CHARS = 2000
+from agent_service.tools import ToolSpec, clip_result
 
 
 def _wrap(
@@ -21,7 +19,7 @@ def _wrap(
 ) -> FunctionTool:
     async def run(**args: Any) -> str:
         try:
-            result = (await tools.call(spec.name, args, token))[:MAX_RESULT_CHARS]
+            result = clip_result(await tools.call(spec.name, args, token))
         except Exception as exc:
             # The framework would hand the failure to the model; stop the loop instead.
             errors.append(exc)

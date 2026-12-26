@@ -5,7 +5,6 @@ import os
 
 import asyncpg
 import pytest
-
 from platform_common.testing import create_database, drop_database
 
 from agent_service.chats import PgChats

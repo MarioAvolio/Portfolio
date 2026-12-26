@@ -183,7 +183,10 @@ async def test_a_redelivery_after_the_smtp_accept_sends_nothing(
 
     monkeypatch.setattr("smtplib.SMTP", Smtp)
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    envelope = {"event_id": "e9", "payload": {"to": ["a@example.test"], "subject": "s", "body": "b"}}
+    envelope = {
+        "event_id": "e9",
+        "payload": {"to": ["a@example.test"], "subject": "s", "body": "b"},
+    }
     handle = email_handler("x", 25, "http://sink")
     await handle(None, envelope)
     await handle(None, envelope)  # the dedup row was lost in a crash, the broker redelivers

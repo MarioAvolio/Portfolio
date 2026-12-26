@@ -79,3 +79,19 @@ jobs:
       - run: uv run pytest -q
         env:
           TEST_DB_DSN: postgresql://postgres:ci-only@127.0.0.1:5432/postgres
+
+  # The whole stack from a clean checkout, then the end-to-end checks against it.
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: docker compose --env-file .env.example up -d --build --wait
+      - run: uv run --directory scripts python smoke.py
+      - name: Checks that drive docker
+        run: |
+          for check in events search down; do
+            uv run --directory scripts python smoke.py --only "$check"
+          done
+      - if: failure()
+        run: docker compose --env-file .env.example logs --tail=200

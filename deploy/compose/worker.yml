@@ -9,6 +9,7 @@ services:
       GRAPH_BACKEND: ${GRAPH_BACKEND:?}
       NEO4J_URL: bolt://neo4j:7687
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-demo-graph-password}
+      MAILPIT_URL: http://mailpit:8025
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     volumes:
       - blobs:/data/blobs

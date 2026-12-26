@@ -9,14 +9,12 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from agent_service.tools import ToolSpec
-
-MAX_RESULT_CHARS = 2000
+from agent_service.tools import ToolSpec, clip_result
 
 
 def _wrap(spec: ToolSpec, tools: Any, token: str, trail: list[dict[str, Any]]) -> StructuredTool:
     async def run(**args: Any) -> str:
-        result = (await tools.call(spec.name, args, token))[:MAX_RESULT_CHARS]
+        result = clip_result(await tools.call(spec.name, args, token))
         trail.append({"name": spec.name, "args": args, "result_summary": result[:200]})
         return result
 

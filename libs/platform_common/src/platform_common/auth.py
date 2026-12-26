@@ -10,7 +10,6 @@ from fastapi import Request
 
 from platform_common.errors import ApiError
 
-
 # Container clocks step (seen in a local VM); a token must not look as if from the future.
 CLOCK_SKEW_SECONDS = 10
 

@@ -44,7 +44,9 @@ async def consume(channel: Any, pool: asyncpg.Pool, name: str, handler: Handler)
         attempt = int(message.headers.get("attempt", 1))
         try:
             context = propagate.extract(message.headers or {})
-            with trace.get_tracer(__name__).start_as_current_span(f"consume {name}", context=context):
+            with trace.get_tracer(__name__).start_as_current_span(
+                f"consume {name}", context=context
+            ):
                 await process(pool, name, handler, json.loads(message.body))
         except Exception:
             target = f"{name}.dlq" if attempt >= MAX_ATTEMPTS else f"{name}.retry"

@@ -23,7 +23,12 @@ docker compose --env-file .env.lite.example up -d --build --wait # lite, graph i
 uv run --directory scripts python smoke.py                       # end-to-end checks
 ```
 
-The lite profile used about 1.4 GiB of RAM (one `docker stats` sample after the checks).
+Memory in use, one `docker stats` sample right after the checks:
+
+| Profile | Containers | RAM | Largest |
+|---|---|---|---|
+| Lite | 13 | 1.34 GiB | Keycloak 0.62 GiB |
+| Full | 14 | 2.34 GiB | Neo4j 0.91 GiB, Keycloak 0.62 GiB |
 
 Demo page: http://127.0.0.1:8000/ui/chat.html (mail: http://127.0.0.1:8025, traces:
 http://127.0.0.1:16686). After changing `.env.example` passwords, start with `down -v` first.
@@ -59,21 +64,34 @@ The three original services need their `ai` extra for these tests (`uv run --ext
 ## Architecture
 
 ```text
-                       ┌────────────────────────────┐
-   client ───────────► │  gateway  (FastAPI)        │
-                       │  /services                 │  registry + health
-                       │  /services/{name}/query    │  routes over HTTP
-                       │  /services/{name}/jobs/{id}│  poll async jobs
-                       │  /audit                    │  recent routed calls
-                       │  /ui                       │  static console
-                       └──────────────┬─────────────┘
-                                      │
-             ┌─────────────────────────┼──────────────────────────┐
-             ▼                         ▼                          ▼
-   portfolio-assistant         deep-research              market-sentinel
-   RAG over a knowledge base   multi-agent web research   competitive intelligence
-   (LangChain + Chroma)        (OpenAI Agents SDK)        (CrewAI + SQLite)
+   browser / client
+        |  log in (OIDC + PKCE)            +----------+
+        +--------------------------------> | Keycloak |  tokens with roles as scopes
+        |                                  +----------+
+        v
+   gateway :8000   token check, rate limit, job ownership, console and chat pages
+        |
+        +-- /gateway/api/v1/services/{name}/...
+        |      +-- portfolio-assistant   RAG (LangChain + Chroma)
+        |      +-- deep-research         research jobs (OpenAI Agents SDK)
+        |      +-- market-sentinel       SWOT jobs (CrewAI + SQLite)
+        |
+        +-- /api/chat ------------------> agent-service   LangGraph or Agent Framework
+        |                                    |-- reserve / commit --> platform-api
+        |                                    +-- MCP tools ---------> tool-server
+        |
+        +-- /api/usage, /api/admin,
+            /api/documents -------------> platform-api    limits, ledger, audit
+                                             | outbox
+                                             v
+                                          RabbitMQ --> worker --> ingestion, Mailpit
+
+   Postgres + pgvector: ledger, chats, search   Neo4j: graph (full)   Jaeger: traces
 ```
+
+The platform services are not published: clients reach them only through the gateway, and each one
+checks the Keycloak token again. Service-to-service calls use the agent's own token plus the end
+user's token. The three original services are also reachable as follows.
 
 One way in: `POST /gateway/api/v1/services/{name}/query`. The gateway forwards
 the request body verbatim to the target service and relays the response. If a
@@ -119,7 +137,7 @@ dependency injection, domain-error envelopes).
 
 ```bash
 # 1) Run the full stack
-docker compose up --build
+docker compose --env-file .env.example up -d --build --wait
 #    gateway: http://localhost:8000/gateway/api/v1/services
 #    console: http://localhost:8000/ui/
 

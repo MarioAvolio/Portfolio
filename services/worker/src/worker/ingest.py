@@ -9,6 +9,11 @@ from platform_common.graph import entities
 from worker.core import Handler
 
 CHUNK_CHARS = 300
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS rag.document_version (
+  team_id uuid NOT NULL, doc_id text NOT NULL, occurred_at timestamptz NOT NULL,
+  PRIMARY KEY (team_id, doc_id))
+"""
 
 
 def chunks(text: str) -> list[str]:
@@ -27,11 +32,20 @@ def chunks(text: str) -> list[str]:
 
 def ingest_handler(blobs: BlobStore, graph: Any) -> Handler:
     """Replaces everything known about the document with the uploaded version."""
-    # ponytail: two uploads of one document can apply out of order after a retry
 
     async def handle(conn: Any, envelope: dict[str, Any]) -> None:
         team_id, payload = envelope["team_id"], envelope["payload"]
         doc_id = payload["doc_id"]
+        newest = await conn.fetchval(
+            "INSERT INTO rag.document_version VALUES ($1::text::uuid, $2, $3::text::timestamptz) "
+            "ON CONFLICT (team_id, doc_id) DO UPDATE SET occurred_at = excluded.occurred_at "
+            "WHERE document_version.occurred_at <= excluded.occurred_at RETURNING true",
+            team_id,
+            doc_id,
+            envelope["occurred_at"],
+        )
+        if not newest:
+            return  # a late retry of an older upload
         text = blobs.get(payload["blob_key"]).decode("utf-8")
         await conn.execute(
             "DELETE FROM rag.chunk WHERE team_id = $1::text::uuid AND doc_id = $2", team_id, doc_id

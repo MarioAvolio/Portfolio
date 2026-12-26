@@ -84,24 +84,38 @@ def test_team_comes_from_the_token(client: TestClient, backend: FakeSearch) -> N
     assert backend.calls == [("team-b", "release checklist")]
 
 
-@pytest.mark.skipif(not DSN, reason="TEST_DB_DSN not set")
-def test_vector_search_is_scoped_to_the_team() -> None:
-    async def run() -> None:
-        own = await create_database(DSN)
+@pytest.fixture
+def seeded_dsn() -> Iterator[str]:
+    """A throwaway database holding the demo corpus."""
+    own = asyncio.run(create_database(DSN))
+
+    async def seed() -> None:
         conn = await asyncpg.connect(own)
         try:
             await conn.execute("CREATE SCHEMA rag")
             await conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-            seed = SEED.read_text("utf-8").replace("SET ROLE worker;", "")
-            await conn.execute(seed.replace("RESET ROLE;", ""))
+            text = SEED.read_text("utf-8").replace("SET ROLE worker;", "")
+            await conn.execute(text.replace("RESET ROLE;", ""))
+        finally:
+            await conn.close()
+
+    asyncio.run(seed())
+    yield own
+    asyncio.run(drop_database(DSN, own))
+
+
+@pytest.mark.skipif(not DSN, reason="TEST_DB_DSN not set")
+def test_vector_search_is_scoped_to_the_team(seeded_dsn: str) -> None:
+    async def run() -> None:
+        conn = await asyncpg.connect(seeded_dsn)
+        try:
             stored = await conn.fetch("SELECT content, embedding::text AS e FROM rag.chunk")
         finally:
             await conn.close()
-            await drop_database(DSN, own)
         for row in stored:  # the committed vectors match the code that queries them
             values = [float(v) for v in row["e"].strip("[]").split(",")]
             assert values == pytest.approx(embed(row["content"]), abs=1e-5)
-        async with asyncpg.create_pool(DSN) as pool:
+        async with asyncpg.create_pool(seeded_dsn) as pool:
             await pool.execute(
                 "INSERT INTO rag.entity VALUES ($1,'orion-release','atlas'), "
                 "($1,'orion-release','beacon'), ($1,'restarts','beacon')",
@@ -139,8 +153,8 @@ def test_unreachable_platform_is_a_503() -> None:
 
 
 @pytest.mark.skipif(not DSN, reason="TEST_DB_DSN not set")
-def test_real_backend_is_wired_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DATABASE_URL", DSN)
+def test_real_backend_is_wired_at_startup(monkeypatch: pytest.MonkeyPatch, seeded_dsn: str) -> None:
+    monkeypatch.setenv("DATABASE_URL", seeded_dsn)
     app = create_app(verifier=FakeVerifier(), team_of=team_of)
     with TestClient(app, base_url="http://tool-server:8000") as client:
         response = rpc(client, "tools/call", CALL, "bob|chat:use")

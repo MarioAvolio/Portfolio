@@ -4,8 +4,10 @@ const ISSUER = "http://127.0.0.1:8080/realms/demo";
 const CLIENT_ID = "demo-cli";
 const SCOPE = "openid";
 const TOKEN_KEY = "demo_chat_token";
+const ID_TOKEN_KEY = "demo_chat_id_token";
 const VERIFIER_KEY = "demo_chat_pkce_verifier";
 const STATE_KEY = "demo_chat_pkce_state";
+let pending = null;
 
 const els = {
   login: document.getElementById("login"),
@@ -99,7 +101,7 @@ async function exchangeCode(code, verifier) {
   if (!data.access_token) {
     throw new Error("Token exchange returned no access token.");
   }
-  return data.access_token;
+  return data;
 }
 
 async function handleLogin() {
@@ -146,7 +148,11 @@ async function handleRedirect() {
       return;
     }
     try {
-      setToken(await exchangeCode(code, verifier));
+      const data = await exchangeCode(code, verifier);
+      setToken(data.access_token);
+      if (data.id_token) {
+        sessionStorage.setItem(ID_TOKEN_KEY, data.id_token);
+      }
       els.authStatus.textContent = "Logged in.";
     } catch (err) {
       els.authStatus.textContent = `Login failed: ${err.message}.`;
@@ -159,9 +165,15 @@ async function handleRedirect() {
 }
 
 function logout() {
+  const idToken = sessionStorage.getItem(ID_TOKEN_KEY);
+  sessionStorage.removeItem(ID_TOKEN_KEY);
   setToken(null);
+  clearSensitive();
   updateAuthUI();
   els.authStatus.textContent = "Logged out.";
+  const params = new URLSearchParams({ client_id: CLIENT_ID, post_logout_redirect_uri: redirectUri() });
+  if (idToken) params.set("id_token_hint", idToken);
+  window.location.href = `${ISSUER}/protocol/openid-connect/logout?${params}`;
 }
 
 function errorPanel(panel, title, message) {
@@ -182,6 +194,21 @@ function errorPanel(panel, title, message) {
 function clearPanel(panel) {
   panel.hidden = true;
   panel.textContent = "";
+}
+
+function clearSensitive() {
+  pending = null;
+  els.message.value = "";
+  els.document.value = "";
+  els.answer.textContent = "";
+  els.tools.textContent = "";
+  els.usage.textContent = "";
+  els.trace.textContent = "";
+  els.uploadOk.textContent = "";
+  els.usageView.textContent = "";
+  clearPanel(els.chatError);
+  clearPanel(els.uploadError);
+  clearPanel(els.usageError);
 }
 
 function serverError(body) {
@@ -319,29 +346,40 @@ async function sendChat() {
     engine: els.engine.value,
     model: els.model.value,
   };
-  const idempotencyKey = crypto.randomUUID();
-
-  const response = await api("/api/chat", {
-    method: "POST",
-    headers: { "Idempotency-Key": idempotencyKey },
-    body,
-  });
-
-  if (!response.response.ok) {
-    if (response.response.status === 401) {
-      setToken(null);
-      updateAuthUI();
-      els.authStatus.textContent = "Session expired — log in again.";
-    }
-    showError(els.chatError, response.data, response.response.status);
-    return;
+  const payload = JSON.stringify(body);
+  if (pending === null || pending.payload !== payload) {
+    pending = { key: crypto.randomUUID(), payload };
   }
 
-  const data = response.data || {};
-  renderAnswer(data.answer);
-  renderTools(data.tool_calls);
-  renderUsage(data.usage);
-  renderTrace(data.trace_id);
+  try {
+    const response = await api("/api/chat", {
+      method: "POST",
+      headers: { "Idempotency-Key": pending.key },
+      body,
+    });
+
+    if (response.response.ok) {
+      pending = null;
+      const data = response.data || {};
+      renderAnswer(data.answer);
+      renderTools(data.tool_calls);
+      renderUsage(data.usage);
+      renderTrace(data.trace_id);
+    } else {
+      const data = response.data || {};
+      if (response.response.status === 401) {
+        setToken(null);
+        updateAuthUI();
+        els.authStatus.textContent = "Session expired - log in again.";
+      }
+      if (!(response.response.status >= 500 || data.error?.code === "in_progress")) {
+        pending = null;
+      }
+      showError(els.chatError, response.data, response.response.status);
+    }
+  } catch (err) {
+    errorPanel(els.chatError, "Request failed", "No response. Send again to retry safely.");
+  }
 }
 
 async function uploadDocument() {
@@ -375,7 +413,7 @@ async function loadUsage() {
     if (response.response.status === 401) {
       setToken(null);
       updateAuthUI();
-      els.authStatus.textContent = "Session expired — log in again.";
+      els.authStatus.textContent = "Session expired - log in again.";
     }
     showError(els.usageError, response.data, response.response.status);
     return;
@@ -385,7 +423,10 @@ async function loadUsage() {
   els.usageView.textContent = "";
 
   const budget = document.createElement("div");
-  budget.textContent = data.budget !== undefined ? `Budget: ${data.budget}` : "Budget: —";
+  budget.textContent =
+    data.budget instanceof Object
+      ? `Budget (micro-units): limit ${data.budget.limit}, used ${data.budget.used}, reserved ${data.budget.reserved}`
+      : "Budget: none";
   els.usageView.appendChild(budget);
 
   const models = Array.isArray(data.models) ? data.models : [];
