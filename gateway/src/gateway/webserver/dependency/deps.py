@@ -6,6 +6,8 @@ from typing import Annotated
 
 import httpx
 from fastapi import Depends, Request
+from platform_common.auth import bearer_token, check_scope
+from platform_common.errors import ApiError
 
 from gateway.webserver import Configs, get_configs, get_logger
 from gateway.webserver.errors import UnauthorizedError
@@ -23,6 +25,15 @@ def get_http_client(request: Request) -> httpx.AsyncClient:
 def get_audit_store(request: Request) -> AuditStore:
     """Returns the audit store created in the application lifespan."""
     return request.app.state.audit_store
+
+
+def require_token(request: Request) -> None:
+    """Demands a valid access token with ``chat:use``; closed when OIDC is not configured."""
+    verifier = getattr(request.app.state, "verifier", None)
+    if verifier is None:
+        raise ApiError(401, "unauthorized", "OIDC authentication is not enabled.")
+    token = bearer_token(request.headers.get("Authorization"))
+    check_scope(verifier.verify(token), "chat:use")
 
 
 def require_api_key(request: Request) -> None:
@@ -45,6 +56,10 @@ def require_api_key(request: Request) -> None:
         UnauthorizedError: If the header is missing, malformed, or the token
             does not match.
     """
+    if getattr(request.app.state, "verifier", None) is not None:
+        require_token(request)
+        return
+
     expected = os.environ.get("GATEWAY_API_KEY")
     if not expected:
         return

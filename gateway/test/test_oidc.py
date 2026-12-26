@@ -1,0 +1,103 @@
+"""AUTH_MODE=oidc: verified tokens on protected routes and the /api/chat proxy."""
+
+from collections.abc import Iterator
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from platform_common.auth import Principal
+from platform_common.errors import ApiError
+
+from gateway.__main__ import get_app
+from gateway.webserver.configurations import get_configs
+
+PREFIX = "/gateway/api/v1"
+ALICE = {"Authorization": "Bearer alice|chat:use"}
+
+
+class FakeVerifier:
+    def verify(self, token: str) -> Principal:
+        if "|" not in token:
+            raise ApiError(401, "unauthorized", "Missing or invalid token.")
+        sub, scopes = token.split("|", 1)
+        return Principal(sub, frozenset(scopes.split()), token)
+
+
+@pytest.fixture
+def seen() -> list[httpx.Request]:
+    return []
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch, seen: list[httpx.Request]) -> Iterator[TestClient]:
+    monkeypatch.setenv("AUTH_MODE", "oidc")
+    monkeypatch.setenv("AGENT_SERVICE_URL", "http://agent")
+    get_configs.cache_clear()
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(429, json={"error": {"code": "budget_exceeded"}})
+
+    with TestClient(get_app(verifier=FakeVerifier())) as test_client:
+        test_client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+            transport=httpx.MockTransport(agent)
+        )
+        yield test_client
+
+
+def test_chat_needs_a_valid_token_with_the_scope(
+    client: TestClient, seen: list[httpx.Request]
+) -> None:
+    assert client.post("/api/chat", json={}).status_code == 401
+    scoped = {"Authorization": "Bearer alice|usage:read"}
+    response = client.post("/api/chat", json={}, headers=scoped)
+    assert (response.status_code, response.json()["error"]["code"]) == (403, "forbidden")
+    assert seen == []
+
+
+def test_chat_forwards_only_the_allowed_headers(
+    client: TestClient, seen: list[httpx.Request]
+) -> None:
+    spoofed = {"X-User-Token": "bob", "X-Internal-Team": "t", "Idempotency-Key": "k1"}
+    response = client.post("/api/chat", json={"message": "hi"}, headers=ALICE | spoofed)
+    assert response.status_code == 429
+    assert response.json() == {"error": {"code": "budget_exceeded"}}
+    sent = seen[0].headers
+    assert str(seen[0].url) == "http://agent/api/chat"
+    assert sent["authorization"] == ALICE["Authorization"]
+    assert sent["idempotency-key"] == "k1"
+    assert sent["x-request-id"] == response.headers["x-request-id"]
+    assert "x-user-token" not in sent and "x-internal-team" not in sent
+
+
+def test_agent_down_is_a_503(client: TestClient) -> None:
+    def down(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client.app.state.http_client = httpx.AsyncClient(  # type: ignore[attr-defined]
+        transport=httpx.MockTransport(down)
+    )
+    response = client.post("/api/chat", json={"message": "hi"}, headers=ALICE)
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "service_unavailable")
+    assert response.json()["error"]["request_id"]
+
+
+def test_legacy_routes_use_the_token_too(client: TestClient) -> None:
+    url = f"{PREFIX}/audit"
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=ALICE).status_code == 200
+
+
+def test_api_key_mode_keeps_the_new_route_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTH_MODE", raising=False)
+    get_configs.cache_clear()
+    with TestClient(get_app()) as test_client:
+        assert test_client.post("/api/chat", json={}, headers=ALICE).status_code == 401
+
+
+def test_oidc_mode_refuses_to_start_without_an_issuer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTH_MODE", "oidc")
+    monkeypatch.delenv("OIDC_ISSUER", raising=False)
+    get_configs.cache_clear()
+    with pytest.raises(RuntimeError):
+        get_app()

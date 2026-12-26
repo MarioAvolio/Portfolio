@@ -22,8 +22,17 @@ def error_response(request: Request, status: int, code: str, message: str) -> JS
     return JSONResponse(body, status_code=status)
 
 
+def handle_api_errors(app: FastAPI) -> None:
+    """Renders ApiError with the shared body."""
+
+    @app.exception_handler(ApiError)
+    async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
+        return error_response(request, exc.status, exc.code, exc.message)
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """Adds the request id middleware and the ApiError handler."""
+    handle_api_errors(app)
 
     @app.middleware("http")
     async def _request_id(
@@ -33,7 +42,3 @@ def install_error_handlers(app: FastAPI) -> None:
         response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
         return response
-
-    @app.exception_handler(ApiError)
-    async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
-        return error_response(request, exc.status, exc.code, exc.message)

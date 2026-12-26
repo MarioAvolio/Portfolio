@@ -5,17 +5,21 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from platform_common import telemetry
+from platform_common.auth import AuthSettings, Verifier
+from platform_common.errors import handle_api_errors
 from starlette.middleware.cors import CORSMiddleware
 from uvicorn import Config, Server
 
 from .webserver import get_configs, get_logger
 from .webserver.errors import register_exception_handlers
 from .webserver.middleware import RequestIdMiddleware
-from .webserver.routers import alive, audit, health, ready, services, status
+from .webserver.routers import alive, api, audit, health, ready, services, status
 from .webserver.stores.audit_store import AuditStore
 
 logger = get_logger(__name__)
@@ -46,7 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("Shutting down %s", configs.app_name)
 
 
-def get_app() -> FastAPI:
+def get_app(verifier: Any = None) -> FastAPI:
     """Builds and returns the configured gateway application."""
     configs = get_configs()
 
@@ -60,6 +64,13 @@ def get_app() -> FastAPI:
     app.include_router(audit.router, prefix=configs.api_prefix)
 
     register_exception_handlers(app)
+    handle_api_errors(app)
+    app.include_router(api.router)
+
+    # AUTH_MODE unset keeps the optional shared-key behaviour.
+    if os.environ.get("AUTH_MODE") == "oidc":
+        app.state.verifier = verifier or Verifier(AuthSettings.from_env())
+    telemetry.setup("gateway", app)
 
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
