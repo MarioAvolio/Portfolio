@@ -1,0 +1,164 @@
+"""Reservation rules against a real Postgres (TEST_DB_DSN), skipped without one."""
+
+import asyncio
+import os
+import uuid
+from collections.abc import Iterator
+
+import asyncpg
+import pytest
+from fastapi.testclient import TestClient
+from platform_common.auth import Principal
+from platform_common.errors import ApiError
+
+from platform_api.main import create_app
+from platform_api.store import cost
+
+ALICE = "00000000-0000-4000-8000-000000000001"
+BOB = "00000000-0000-4000-8000-000000000002"
+DSN = os.environ.get("TEST_DB_DSN", "")
+needs_db = pytest.mark.skipif(not DSN, reason="TEST_DB_DSN not set")
+
+
+class FakeVerifier:
+    """Token "<sub>|<scope> <scope>" stands for a verified JWT."""
+
+    def verify(self, token: str) -> Principal:
+        if "|" not in token:
+            raise ApiError(401, "unauthorized", "Missing or invalid token.")
+        sub, scopes = token.split("|", 1)
+        return Principal(sub, frozenset(scopes.split()), token)
+
+
+def headers(user: str = ALICE) -> dict[str, str]:
+    return {"Authorization": "Bearer svc|ledger:write", "X-User-Token": f"{user}|chat:use"}
+
+
+def body(key: str | None = None, tokens: int = 1000) -> dict:
+    return {
+        "idempotency_key": key or str(uuid.uuid4()),
+        "model": "demo-small",
+        "max_input_tokens": tokens,
+        "max_output_tokens": tokens,
+    }
+
+
+async def run_sql(query: str, *args: object) -> list:
+    conn = await asyncpg.connect(DSN)
+    try:
+        return await conn.fetch(query, *args)
+    finally:
+        await conn.close()
+
+
+def sql(query: str, *args: object) -> list:
+    return asyncio.run(run_sql(query, *args))
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    if DSN:
+        sql("DROP SCHEMA IF EXISTS platform CASCADE")
+        sql("CREATE SCHEMA platform")
+    with TestClient(create_app(dsn=DSN, verifier=FakeVerifier())) as test_client:
+        yield test_client
+
+
+def reserve(client: TestClient, payload: dict, user: str = ALICE):
+    return client.post("/internal/reservations", json=payload, headers=headers(user))
+
+
+def counters() -> list[tuple]:
+    rows = sql("SELECT scope, used, reserved FROM platform.counter ORDER BY scope, scope_id")
+    return [tuple(r) for r in rows]
+
+
+def test_cost_rounds_up_in_micro_units() -> None:
+    assert cost(1, 0, 150_000, 600_000) == 1
+    assert cost(1_000_000, 1_000_000, 150_000, 600_000) == 750_000
+    assert cost(0, 0, 150_000, 600_000) == 0
+
+
+@needs_db
+def test_callers_are_checked(client: TestClient) -> None:
+    assert client.post("/internal/reservations", json=body()).status_code == 401
+    user_only = {"Authorization": f"Bearer {ALICE}|chat:use", "X-User-Token": f"{ALICE}|chat:use"}
+    response = client.post("/internal/reservations", json=body(), headers=user_only)
+    assert response.status_code == 403
+    no_user = {"Authorization": "Bearer svc|ledger:write"}
+    assert client.post("/internal/reservations", json=body(), headers=no_user).status_code == 401
+    assert reserve(client, body(), user=str(uuid.uuid4())).status_code == 403
+    me = client.get("/internal/whoami", headers={"Authorization": f"Bearer {ALICE}|chat:use"})
+    assert me.json()["email"] == "alice@example.test"
+
+
+@needs_db
+def test_reserve_commit_writes_one_ledger_row(client: TestClient) -> None:
+    payload = body()
+    first = reserve(client, payload)
+    assert first.status_code == 201
+    assert reserve(client, payload).json()["reservation_id"] == first.json()["reservation_id"]
+    assert reserve(client, body(payload["idempotency_key"], tokens=5)).status_code == 409
+    url = f"/internal/reservations/{first.json()['reservation_id']}/commit"
+    usage = {"input_tokens": 100, "output_tokens": 10}
+    done = client.post(url, json=usage, headers=headers())
+    assert done.json() == {"input_tokens": 100, "output_tokens": 10, "cost": 21}
+    assert client.post(url, json=usage, headers=headers()).json() == done.json()
+    assert counters() == [("bu", 21, 0), ("team", 21, 0), ("user", 21, 0)]
+    assert len(sql("SELECT 1 FROM platform.ledger")) == 1
+
+
+@needs_db
+def test_release_frees_the_quota_and_blocks_commit(client: TestClient) -> None:
+    rid = reserve(client, body()).json()["reservation_id"]
+    url = f"/internal/reservations/{rid}"
+    assert client.post(f"{url}/release", headers=headers(BOB)).status_code == 404
+    assert client.post(f"{url}/release", headers=headers()).status_code == 204
+    assert client.post(f"{url}/release", headers=headers()).status_code == 204
+    late = client.post(
+        f"{url}/commit", json={"input_tokens": 1, "output_tokens": 1}, headers=headers()
+    )
+    assert late.status_code == 409
+    assert counters() == [("bu", 0, 0), ("team", 0, 0), ("user", 0, 0)]
+
+
+@needs_db
+def test_overreported_usage_is_clamped_to_the_reservation(client: TestClient) -> None:
+    held = reserve(client, body(tokens=10)).json()
+    done = client.post(
+        f"/internal/reservations/{held['reservation_id']}/commit",
+        json={"input_tokens": 10**6, "output_tokens": 10**6},
+        headers=headers(),
+    ).json()
+    assert done["cost"] == held["amount"]
+    assert sql("SELECT action FROM platform.audit")[0]["action"] == "overrun"
+
+
+@needs_db
+def test_over_budget_is_429_and_leaves_no_trace(client: TestClient) -> None:
+    sql("UPDATE platform.budget_limit SET amount = 100 WHERE scope = 'user'")
+    response = reserve(client, body(tokens=1000))
+    assert (response.status_code, response.json()["error"]["code"]) == (429, "budget_exceeded")
+    assert all(reserved == 0 for _, _, reserved in counters())
+    assert sql("SELECT 1 FROM platform.reservation") == []
+
+
+@needs_db
+def test_parallel_reserves_never_pass_the_limit(client: TestClient) -> None:
+    amount = cost(1000, 1000, 150_000, 600_000)
+    sql("UPDATE platform.budget_limit SET amount = $1 WHERE scope = 'team'", amount * 10)
+    store = client.app.state.store  # type: ignore[attr-defined]
+
+    async def hammer() -> int:
+        async def one() -> int:
+            try:
+                await store.reserve(ALICE, str(uuid.uuid4()), "demo-small", 1000, 1000)
+            except ApiError:
+                return 0
+            return 1
+
+        return sum(await asyncio.gather(*(one() for _ in range(50))))
+
+    assert client.portal is not None
+    assert client.portal.call(hammer) == 10
+    assert ("team", 0, amount * 10) in counters()
