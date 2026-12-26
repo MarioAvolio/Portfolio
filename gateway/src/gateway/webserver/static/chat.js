@@ -8,6 +8,8 @@ const ID_TOKEN_KEY = "demo_chat_id_token";
 const VERIFIER_KEY = "demo_chat_pkce_verifier";
 const STATE_KEY = "demo_chat_pkce_state";
 let pending = null;
+// Bumped on logout or expiry, so late responses of the old session are never shown.
+let session = 0;
 let sending = false;
 
 const els = {
@@ -199,6 +201,7 @@ function clearPanel(panel) {
 }
 
 function clearSensitive() {
+  session += 1;
   pending = null;
   els.message.value = "";
   els.document.value = "";
@@ -241,6 +244,7 @@ async function api(path, { method = "GET", headers: extraHeaders, body } = {}) {
     headers["content-type"] = "application/json";
   }
   Object.assign(headers, extraHeaders);
+  const started = session;
   const response = await fetch(path, {
     method,
     headers,
@@ -251,6 +255,10 @@ async function api(path, { method = "GET", headers: extraHeaders, body } = {}) {
     data = await response.json();
   } catch (_) {
     data = null;
+  }
+  if (started !== session) {
+    const error = { code: "session_expired", message: "Session expired - log in again." };
+    return { response: { ok: false, status: 401 }, data: { error } };
   }
   return { response, data };
 }

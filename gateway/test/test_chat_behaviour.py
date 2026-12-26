@@ -95,6 +95,14 @@ eval(fs.readFileSync(process.argv[1], "utf8"));
   }
   assert.strictEqual(el("message").value, "");
   assert(!el("logout").hidden, "sign out stays available");
+
+  store.demo_chat_token = "t";
+  reply = () => ({ status: 200, body: { answer: "late answer" } });
+  const late = el("send").fire("click");
+  reply = () => ({ status: 401, body: { error: { code: "unauthorized", message: "expired" } } });
+  await el("usage-button").fire("click");
+  await late;
+  assert.strictEqual(el("answer").textContent, "", "a late answer stays hidden");
   await el("logout").fire("click");
   const url = new URL(window.location.href);
   assert.strictEqual(url.pathname, "/realms/demo/protocol/openid-connect/logout");
