@@ -142,9 +142,10 @@ class Attributes(HTMLParser):
         self.links += [found["href"]] if tag == "a" else []
 
 
-def test_the_console_links_to_the_chat_page(client) -> None:
+def test_the_links_of_the_chat_page_resolve(client) -> None:
     for link in Attributes(client.get("/ui/").text).links:
-        assert client.get(urljoin("/ui/", link)).status_code == 200, link
+        if "://" not in link:  # Mailpit and Jaeger are other containers
+            assert client.get(urljoin("/ui/", link)).status_code == 200, link
 
 
 def test_chat_page_ids_are_unique(client) -> None:

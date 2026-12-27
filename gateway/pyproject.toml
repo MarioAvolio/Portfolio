@@ -1,7 +1,7 @@
 [project]
 name = "gateway"
 version = "0.1.0"
-description = "API gateway for the Portfolio microservices hub: service registry, health aggregation and query routing over HTTP."
+description = "Portfolio chat UI and authenticated API gateway."
 readme = "readme.md"
 requires-python = ">=3.12"
 dependencies = [

@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from platform_common import telemetry
 from platform_common.auth import AuthSettings, Verifier
@@ -19,8 +20,7 @@ from uvicorn import Config, Server
 from .webserver import get_configs, get_logger
 from .webserver.errors import register_exception_handlers
 from .webserver.middleware import RequestIdMiddleware
-from .webserver.routers import alive, api, audit, health, ready, services, status
-from .webserver.stores.audit_store import AuditStore
+from .webserver.routers import alive, api, health, ready, status
 from .webserver.stores.rate_limit import RateLimiter
 
 logger = get_logger(__name__)
@@ -28,22 +28,10 @@ logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Manages the shared HTTP client and logs startup/shutdown.
-
-    A single :class:`httpx.AsyncClient` is created for the process and reused by
-    every routed call (connection pooling), then closed on shutdown.
-    """
+    """Manages the HTTP client shared by the API routes."""
     configs = get_configs()
-    guarded = "on" if os.environ.get("GATEWAY_API_KEY") else "off"
-    logger.info(
-        "Starting %s (environment=%s, services=%s, api_key_check=%s)",
-        configs.app_name,
-        configs.environment,
-        [s.name for s in configs.services],
-        guarded,
-    )
-    app.state.http_client = httpx.AsyncClient(timeout=configs.request_timeout_seconds)
-    app.state.audit_store = AuditStore(capacity=configs.audit_capacity)
+    logger.info("Starting %s (environment=%s)", configs.app_name, configs.environment)
+    app.state.http_client = httpx.AsyncClient()
     try:
         yield
     finally:
@@ -61,18 +49,14 @@ def get_app(verifier: Any = None) -> FastAPI:
     app.include_router(health.router, prefix=configs.api_prefix)
     app.include_router(ready.router, prefix=configs.api_prefix)
     app.include_router(status.router, prefix=configs.api_prefix)
-    app.include_router(services.router, prefix=configs.api_prefix)
-    app.include_router(audit.router, prefix=configs.api_prefix)
 
     register_exception_handlers(app)
     handle_api_errors(app)
     app.include_router(api.router)
 
-    # AUTH_MODE unset keeps the optional shared-key behaviour.
     if os.environ.get("AUTH_MODE") == "oidc":
         app.state.verifier = verifier or Verifier(AuthSettings.from_env())
         app.state.rate_limiter = RateLimiter(int(os.environ.get("RATE_LIMIT_PER_MINUTE", "60")))
-        app.state.job_owners = {}
     telemetry.setup("gateway", app)
 
     app.add_middleware(RequestIdMiddleware)
@@ -85,7 +69,12 @@ def get_app(verifier: Any = None) -> FastAPI:
     )
 
     static_dir = Path(__file__).parent / "webserver" / "static"
-    app.mount("/ui", StaticFiles(directory=static_dir, html=True), name="ui")
+
+    @app.get("/ui/", include_in_schema=False)
+    async def chat_page() -> RedirectResponse:
+        return RedirectResponse("chat.html")
+
+    app.mount("/ui", StaticFiles(directory=static_dir), name="ui")
 
     return app
 

@@ -13,11 +13,11 @@ def test_health(client: TestClient) -> None:
     assert client.get(f"{PREFIX}/health").json() == {"health": "OK"}
 
 
-def test_status_lists_registry(client: TestClient) -> None:
-    body = client.get(f"{PREFIX}/status").json()
-    assert body["app_name"] == "gateway"
-    assert set(body["registered_services"]) == {
-        "portfolio-assistant",
-        "deep-research",
-        "market-sentinel",
+def test_status_reports_gateway_metadata(client: TestClient) -> None:
+    response = client.get(f"{PREFIX}/status")
+    assert response.status_code == 200
+    assert response.json() == {
+        "app_name": "gateway",
+        "version": "0.1.0",
+        "environment": "local",
     }

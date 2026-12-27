@@ -26,57 +26,6 @@ class GatewayError(Exception):
         return {}
 
 
-class ServiceNotFoundError(GatewayError):
-    """Raised when the requested service name is not in the registry.
-
-    Attributes:
-        service: The unknown service name.
-    """
-
-    status_code = status.HTTP_404_NOT_FOUND
-    error_code = "service_not_found"
-    message = "Unknown service."
-
-    def __init__(self, service: str, message: str | None = None) -> None:
-        super().__init__(message)
-        self.service = service
-
-    def extra_payload(self) -> dict[str, Any]:
-        return {"service": self.service}
-
-
-class ServiceUnavailableError(GatewayError):
-    """Raised when a downstream service cannot be reached or timed out.
-
-    Attributes:
-        service: The unreachable service name.
-    """
-
-    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    error_code = "service_unavailable"
-    message = "Downstream service is unreachable."
-
-    def __init__(self, service: str, message: str | None = None) -> None:
-        super().__init__(message)
-        self.service = service
-
-    def extra_payload(self) -> dict[str, Any]:
-        return {"service": self.service}
-
-
-class UnauthorizedError(GatewayError):
-    """Raised when the API key check fails.
-
-    A missing header and a wrong key deliberately produce the exact same
-    response, so the endpoint can never be used to probe whether a guessed
-    key is close to correct.
-    """
-
-    status_code = status.HTTP_401_UNAUTHORIZED
-    error_code = "unauthorized"
-    message = "Missing or invalid API key."
-
-
 def register_exception_handlers(app: FastAPI) -> None:
     """Registers a handler translating :class:`GatewayError` subclasses."""
 

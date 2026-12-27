@@ -1,17 +1,12 @@
-"""Shared test fixtures for the gateway.
-
-Downstream base URLs are pointed at an unused localhost port so health probes
-and proxy calls fail fast with a connection error — letting the suite exercise
-the gateway's routing and degradation logic with no services running.
-
-The client is used as a context manager so the application lifespan runs and the
-shared HTTP client is created.
-"""
+"""Shared test fixtures for the gateway."""
 
 from collections.abc import Iterator
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from platform_common.auth import Principal
+from platform_common.errors import ApiError
 
 from gateway.__main__ import get_app
 from gateway.webserver.configurations import get_configs
@@ -19,10 +14,46 @@ from gateway.webserver.configurations import get_configs
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    """Yields a TestClient whose registry points at a dead port."""
-    monkeypatch.setenv("PORTFOLIO_ASSISTANT_URL", "http://127.0.0.1:0")
-    monkeypatch.setenv("DEEP_RESEARCH_URL", "http://127.0.0.1:0")
-    monkeypatch.setenv("MARKET_SENTINEL_URL", "http://127.0.0.1:0")
+    """Yields a client with OIDC disabled and the lifespan running."""
+    monkeypatch.delenv("AUTH_MODE", raising=False)
     get_configs.cache_clear()
     with TestClient(get_app()) as test_client:
         yield test_client
+
+
+class FakeVerifier:
+    def verify(self, token: str) -> Principal:
+        if "|" not in token:
+            raise ApiError(401, "unauthorized", "Missing or invalid token.")
+        sub, scopes = token.split("|", 1)
+        return Principal(sub, frozenset(scopes.split()), token)
+
+
+@pytest.fixture
+def seen() -> list[httpx.Request]:
+    return []
+
+
+@pytest.fixture
+def oidc_client(monkeypatch: pytest.MonkeyPatch, seen: list[httpx.Request]) -> Iterator[TestClient]:
+    monkeypatch.setenv("AUTH_MODE", "oidc")
+    monkeypatch.setenv("AGENT_SERVICE_URL", "http://agent")
+    monkeypatch.setenv("PLATFORM_API_URL", "http://platform")
+    get_configs.cache_clear()
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/api/usage/me":
+            return httpx.Response(200, json={})
+        return httpx.Response(429, json={"error": {"code": "budget_exceeded"}})
+
+    with TestClient(get_app(verifier=FakeVerifier())) as test_client:
+        app = test_client.app
+        original_client = app.state.http_client  # type: ignore[attr-defined]
+        mock_client = httpx.AsyncClient(transport=httpx.MockTransport(agent))
+        app.state.http_client = mock_client  # type: ignore[attr-defined]
+        try:
+            yield test_client
+        finally:
+            app.state.http_client = original_client  # type: ignore[attr-defined]
+            test_client.portal.call(mock_client.aclose)

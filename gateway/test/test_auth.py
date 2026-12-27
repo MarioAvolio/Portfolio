@@ -1,80 +1,53 @@
-"""API key gate tests: opt-in, scoped to the three protected endpoints."""
+"""Authentication and public route coverage for the gateway."""
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 PREFIX = "/gateway/api/v1"
+ALICE = {"Authorization": "Bearer alice|chat:use"}
 
 
-def test_auth_off_by_default(client: TestClient) -> None:
-    """With no key configured, protected endpoints still route (or 200)."""
-    response = client.post(f"{PREFIX}/services/portfolio-assistant/query", json={"question": "hi"})
-    assert response.status_code == 503  # reached routing, dead port
-
-    assert client.get(f"{PREFIX}/audit").status_code == 200
-
-
-def test_rejected_without_a_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GATEWAY_API_KEY", "secret")
-
+def test_protected_routes_are_closed_without_oidc(client: TestClient) -> None:
     for response in (
-        client.post(f"{PREFIX}/services/portfolio-assistant/query", json={"question": "hi"}),
-        client.get(f"{PREFIX}/services/deep-research/jobs/some-id"),
-        client.get(f"{PREFIX}/audit"),
+        client.post("/api/chat", json={}, headers=ALICE),
+        client.get("/api/usage/me", headers=ALICE),
     ):
         assert response.status_code == 401
-        assert response.json()["error_code"] == "unauthorized"
+        assert response.json()["error"]["code"] == "unauthorized"
 
 
-def test_rejected_with_a_wrong_or_malformed_key(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GATEWAY_API_KEY", "secret")
-
-    for headers in (
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
         {"Authorization": "Bearer wrong"},
-        {"Authorization": "Basic secret"},
-        {"Authorization": "secret"},
+        {"Authorization": "Basic alice|chat:use"},
+        {"Authorization": "alice|chat:use"},
+    ],
+)
+def test_missing_invalid_or_malformed_tokens_are_rejected(
+    oidc_client: TestClient, seen: list[httpx.Request], headers: dict[str, str]
+) -> None:
+    for response in (
+        oidc_client.post("/api/chat", json={}, headers=headers),
+        oidc_client.get("/api/usage/me", headers=headers),
     ):
-        response = client.get(f"{PREFIX}/audit", headers=headers)
         assert response.status_code == 401
-        assert response.json()["error_code"] == "unauthorized"
+        assert response.json()["error"]["code"] == "unauthorized"
+    assert seen == []
 
 
-def test_accepted_with_the_right_key(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("GATEWAY_API_KEY", "secret")
-    headers = {"Authorization": "Bearer secret"}
+def test_valid_token_reaches_both_upstreams(oidc_client: TestClient) -> None:
+    usage = oidc_client.get("/api/usage/me", headers=ALICE)
+    assert usage.status_code == 200
+    assert usage.json() == {}
 
-    assert client.get(f"{PREFIX}/audit", headers=headers).status_code == 200
-
-    # Past the gate: reaches routing and fails on the dead port, not on auth.
-    response = client.post(
-        f"{PREFIX}/services/portfolio-assistant/query", json={"question": "hi"}, headers=headers
-    )
-    assert response.status_code == 503
-    assert response.json()["error_code"] == "service_unavailable"
+    chat = oidc_client.post("/api/chat", json={"message": "hi"}, headers=ALICE)
+    assert chat.status_code == 429
+    assert chat.json()["error"]["code"] == "budget_exceeded"
 
 
-def test_open_surface_stays_open_with_a_key_configured(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GATEWAY_API_KEY", "secret")
-
-    assert client.get(f"{PREFIX}/services").status_code == 200
-    assert client.get("/ping").status_code == 200
-    assert client.get(f"{PREFIX}/health").status_code == 200
-    assert client.get(f"{PREFIX}/ready").status_code == 503  # no downstream, not an auth failure
-    assert client.get(f"{PREFIX}/status").status_code == 200
-
-
-def test_rejected_calls_are_not_audited(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("GATEWAY_API_KEY", "secret")
-
-    client.post(
-        f"{PREFIX}/services/portfolio-assistant/query", json={"question": "hi"}
-    )  # no header -> 401
-
-    response = client.get(f"{PREFIX}/audit", headers={"Authorization": "Bearer secret"})
-    assert response.json() == []
+def test_probes_stay_open_with_oidc_enabled(oidc_client: TestClient) -> None:
+    for path in ("/ping", f"{PREFIX}/health", f"{PREFIX}/ready", f"{PREFIX}/status"):
+        assert oidc_client.get(path).status_code == 200
