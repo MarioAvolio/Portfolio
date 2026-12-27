@@ -55,12 +55,25 @@ class Neo4jGraph:
         from neo4j import AsyncGraphDatabase
 
         self._driver = AsyncGraphDatabase.driver(url, auth=("neo4j", password))
+        self._constrained = False
 
     async def close(self) -> None:
         await self._driver.close()
 
+    async def _constrain(self) -> None:
+        """Without these, concurrent MERGEs each create their own node and the graph splits."""
+        if self._constrained:
+            return
+        for name, label, key in (("entity_key", "Entity", "name"), ("document_key", "Document", "id")):
+            await self._driver.execute_query(
+                f"CREATE CONSTRAINT {name} IF NOT EXISTS "
+                f"FOR (n:{label}) REQUIRE (n.team, n.{key}) IS UNIQUE"
+            )
+        self._constrained = True
+
     async def replace(self, team_id: str, doc_id: str, names: list[str], conn: Any = None) -> None:
         """One statement, so it is atomic; re-running it gives the same graph."""
+        await self._constrain()
         await self._driver.execute_query(
             "MERGE (d:Document {team: $team, id: $doc}) "
             "WITH d OPTIONAL MATCH (d)-[old:MENTIONS]->() DELETE old "

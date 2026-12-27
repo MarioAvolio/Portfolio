@@ -1,5 +1,6 @@
 """Ingestion on real Postgres, with both graph backends."""
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -77,3 +78,18 @@ async def test_reingesting_replaces_and_graph_reaches_neighbours(
         assert await graph.related(OTHER, "what about atlas?") == ["c"]
         if isinstance(graph, Neo4jGraph):
             await graph.close()
+
+
+@pytest.mark.skipif(not NEO4J, reason="TEST_NEO4J_URL not set")
+async def test_documents_ingested_at_once_share_their_entity_nodes() -> None:
+    graph = Neo4jGraph(NEO4J, "test-password")
+    team = f"race-{uuid.uuid4().hex}"
+    try:
+        for n in range(10):
+            await asyncio.gather(
+                graph.replace(team, f"plan{n}", [f"atlas{n}", f"beacon{n}"]),
+                graph.replace(team, f"ops{n}", [f"beacon{n}"]),
+            )
+            assert await graph.related(team, f"atlas{n} status") == [f"ops{n}", f"plan{n}"]
+    finally:
+        await graph.close()
