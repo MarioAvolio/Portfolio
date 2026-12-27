@@ -1,1 +1,1 @@
-Multi-agent AI microservices hub featuring research, web search, and generative AI workflows
+Personal demo: agents on five frameworks cooperating as microservices, offline on Docker Compose

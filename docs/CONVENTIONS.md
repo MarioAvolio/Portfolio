@@ -1,6 +1,6 @@
 # Conventions
 
-Every service in this hub follows the same layout and the same rules. Consistency
+Every service follows the same layout and the same rules. Consistency
 is intentional: any service can be read, run and reasoned about the same way.
 
 ## Service layout

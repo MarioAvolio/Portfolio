@@ -8,12 +8,12 @@ communication patterns.
 ## RAG Pipelines & Retrieval Systems
 Building retrieval-augmented generation systems with vector stores (Chroma, Azure AI
 Search). Covers chunking strategies, embedding selection, retriever tuning, and
-lazy pipeline initialisation for zero-cost probe testing.
+deterministic embeddings for offline tests.
 
 ## Microservices Architecture
 Designing self-contained FastAPI microservices with gateway routing, health
-aggregation, domain error handling, and YAML-based configuration. Portfolio hub
-demonstrates the full pattern end-to-end.
+aggregation, domain error handling, and YAML-based configuration. The portfolio demo
+runs these patterns end to end on one machine.
 
 ## Model Optimisation
 Research background in quantisation, pruning, and self-supervised learning for
