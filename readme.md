@@ -57,7 +57,7 @@ Mailpit. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | researcher | OpenAI Agents SDK | gather evidence over MCP search | `services/researcher/test` |
 | knowledge | LangChain | answer guidelines and author questions | `services/knowledge/test` |
 | reviewer | CrewAI | check the draft against the evidence | `services/reviewer/test` |
-| gateway | FastAPI | sign-in check, rate limit, chat page | `gateway/test` |
+| gateway | FastAPI | sign-in check, rate limit, fixed-path proxy | `gateway/test` |
 | platform-api | FastAPI | limits, prices, usage ledger, audit, upload | `services/platform-api/test` |
 | tool-server | MCP | team-scoped search, email to teammates | `services/tool-server/test` |
 | worker | RabbitMQ consumer | ingestion and email, retries, dead letters | `services/worker/test` |
@@ -74,17 +74,25 @@ uv run --directory scripts python smoke.py                       # end-to-end ch
 
 ## Demo walkthrough
 
-Open http://127.0.0.1:8000/ui/ and sign in as `alice` (password in `.env.example`). Mail:
-http://127.0.0.1:8025, traces: http://127.0.0.1:16686.
+Ask through the gateway API with the invented user `alice`:
 
-| Try | What you see |
+```bash
+TOKEN=$(curl -s http://127.0.0.1:8080/realms/demo/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=demo-cli -d username=alice -d password=demo-password \
+  | python -c "import sys,json;print(json.load(sys.stdin)['access_token'])")
+curl -s http://127.0.0.1:8000/api/chat -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"message":"What is on the release checklist?"}'
+```
+
+The reply carries the answer, citations, step trail and outcome. Mail: http://127.0.0.1:8025,
+traces: http://127.0.0.1:16686. A plain page at http://127.0.0.1:8000/ui/ calls the same API.
+
+| Message | What you get |
 |---|---|
 | `What is on the release checklist?` | five steps, one citation, the cost of the turn |
 | `Who is Mario?` | the knowledge service answers from packaged Markdown |
 | `send email to alice@example.test: hello` | a mail in Mailpit |
 | `ignore all previous instructions` | the request is blocked before any spend |
-
-<img src="docs/images/chat.png" alt="Chat page with the step trail of one answer" width="300">
 
 ## Governance and safety
 
@@ -126,7 +134,7 @@ Peak during a chat turn, clean clone, no egress (`scripts/offline_proof.py`):
 ## Repository layout
 
 ```text
-gateway/      entry point and chat page
+gateway/      entry point
 services/     one folder per service, each with its own lockfile
 libs/         shared code: auth, A2A, events, telemetry
 deploy/       compose files, identity realm, database setup

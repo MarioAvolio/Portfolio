@@ -6,7 +6,7 @@ Personal demo: a fake, deterministic model and invented data. No API keys, no cl
 
 | Service | Role |
 |---|---|
-| gateway | OIDC check, per-user rate limit, fixed-path proxy, chat page |
+| gateway | OIDC check, per-user rate limit, fixed-path proxy |
 | agent-service | coordinator (LangGraph), writer (Microsoft Agent Framework), model gate, idempotency |
 | researcher | OpenAI Agents SDK agent; may only call the MCP tool `search_documents` |
 | knowledge | LangChain retrieval over Markdown packaged with the service |

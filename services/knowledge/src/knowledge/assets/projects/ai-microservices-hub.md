@@ -6,7 +6,7 @@ delegates one question to specialist agents built with different frameworks, eac
 service.
 
 ## Architecture
-- Gateway: OIDC check, rate limit, chat page
+- Gateway: OIDC check, rate limit, fixed-path proxy
 - agent-service: LangGraph coordinator, Microsoft Agent Framework writer, per-turn token budget
 - researcher: OpenAI Agents SDK agent that searches team documents over MCP
 - knowledge: LangChain retrieval over packaged Markdown
