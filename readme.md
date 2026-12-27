@@ -1,6 +1,6 @@
 # AI Portfolio -- Microservices Hub
 
-![AI Portfolio Hero](./portfolio-hero.svg)
+![A coordinator node linked to specialist modules](docs/images/hero.jpg)
 
 This repository is a **microservices hub**: a single API **gateway** fronts a set
 of independent **FastAPI microservices**, each demonstrating a slice of practical
