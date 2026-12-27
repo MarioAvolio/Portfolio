@@ -9,6 +9,7 @@ include:
   - deploy/compose/gateway.yml
   - deploy/compose/platform.yml
   - deploy/compose/agent.yml
+  - deploy/compose/agents.yml
   - deploy/compose/tools.yml
   - deploy/compose/worker.yml
   - deploy/compose/legacy.yml
