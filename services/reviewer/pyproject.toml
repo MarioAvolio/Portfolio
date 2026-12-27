@@ -1,0 +1,42 @@
+[project]
+name = "reviewer"
+version = "0.1.0"
+description = "Checks a draft against its evidence with CrewAI."
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "platform-common[a2a]",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "crewai>=1.0,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.24", "ruff==0.17.8", "mypy>=1.8", "bandit[toml]>=1.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv.sources]
+platform-common = { path = "../../libs/platform_common", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reviewer"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["test"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "test"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+ignore_missing_imports = true
+
+[tool.bandit]
+exclude_dirs = ["test"]
