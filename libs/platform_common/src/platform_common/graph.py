@@ -64,7 +64,10 @@ class Neo4jGraph:
         """Without these, concurrent MERGEs each create their own node and the graph splits."""
         if self._constrained:
             return
-        for name, label, key in (("entity_key", "Entity", "name"), ("document_key", "Document", "id")):
+        for name, label, key in (
+            ("entity_key", "Entity", "name"),
+            ("document_key", "Document", "id"),
+        ):
             await self._driver.execute_query(
                 f"CREATE CONSTRAINT {name} IF NOT EXISTS "
                 f"FOR (n:{label}) REQUIRE (n.team, n.{key}) IS UNIQUE"
