@@ -10,21 +10,11 @@ services:
       OIDC_JWKS_URL: http://keycloak:8080/realms/demo/protocol/openid-connect/certs
       AGENT_SERVICE_URL: http://agent-service:8000
       PLATFORM_API_URL: http://platform-api:8000
-      PORTFOLIO_ASSISTANT_URL: http://portfolio-assistant:5001
-      DEEP_RESEARCH_URL: http://deep-research:5002
-      MARKET_SENTINEL_URL: http://market-sentinel:5003
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "127.0.0.1:8000:8000"
-    networks: [default, legacy]
     depends_on:
       agent-service:
-        condition: service_healthy
-      portfolio-assistant:
-        condition: service_healthy
-      deep-research:
-        condition: service_healthy
-      market-sentinel:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ping', timeout=3)"]
@@ -35,6 +25,4 @@ services:
 
 networks:
   default:
-    internal: ${OFFLINE:-false}
-  legacy:
     internal: ${OFFLINE:-false}

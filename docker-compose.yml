@@ -12,4 +12,3 @@ include:
   - deploy/compose/agents.yml
   - deploy/compose/tools.yml
   - deploy/compose/worker.yml
-  - deploy/compose/legacy.yml

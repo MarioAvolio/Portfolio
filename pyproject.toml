@@ -1,8 +1,5 @@
 [tool.uv.workspace]
 members = [
     "gateway",
-    "services/portfolio-assistant",
-    "services/deep-research",
-    "services/market-sentinel",
 ]
-exclude = ["libs/*", "services/platform-api", "services/agent-service", "services/tool-server"]
+exclude = ["libs/*", "services/*"]
