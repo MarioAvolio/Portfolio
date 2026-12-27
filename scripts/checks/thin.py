@@ -19,9 +19,14 @@ def run() -> None:
     reply = chat(login("alice"))
     expect(reply.status_code == 200, f"chat gave {reply.status_code}: {reply.text}")
     body = reply.json()
-    print(f"  answer={body['answer']!r} usage={body['usage']}")
+    expect(body["outcome"] == "answered", f"outcome is {body['outcome']}")
+    expect(len(body["citations"]) > 0, "no citations")
+    # researcher step ok: at least one trail entry with framework OpenAI Agents SDK
+    researcher_entries = [
+        e for e in body["trail"] if e["framework"] == "OpenAI Agents SDK"
+    ]
+    expect(len(researcher_entries) > 0, "no researcher step")
     expect("freeze the branch" in body["answer"], "answer lacks the team document")
-    expect([c["name"] for c in body["tool_calls"]] == ["search_documents"], "tool not used")
     expect(body["usage"]["cost"] > 0, "nothing was charged")
 
     other = chat(login("bob"))

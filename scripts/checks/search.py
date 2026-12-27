@@ -34,7 +34,15 @@ def load_embed():
 def search(query: str, user: str) -> dict[str, str]:
     """doc_id -> how it was found."""
     token = login(user)["Authorization"].split()[1]
-    command = ["docker", "compose", "--env-file", ".env.example", "exec", "-T", "agent-service"]
+    command = [
+        "docker",
+        "compose",
+        "--env-file",
+        ".env.example",
+        "exec",
+        "-T",
+        "agent-service",
+    ]
     command += [".venv/bin/python", "-c", SEARCH, query]
     # The token goes over stdin: a failed run reports its arguments.
     out = subprocess.run(
@@ -68,7 +76,9 @@ def run() -> None:
             headers=login("alice"),
             timeout=30,
         )
-        expect(reply.status_code == 202, f"upload gave {reply.status_code}: {reply.text}")
+        expect(
+            reply.status_code == 202, f"upload gave {reply.status_code}: {reply.text}"
+        )
     for _ in range(20):
         hits = search(query, "alice")
         if set(documents) <= set(hits):
@@ -76,5 +86,9 @@ def run() -> None:
         time.sleep(1)
     print(f"  hits={hits}")
     expect(hits.get(f"ops-{run_id}") == "graph", "no hit came from the graph alone")
-    expect(hits.get(f"digest-{run_id}") == "vector", "no hit came from the vectors alone")
-    expect(not set(documents) & set(search(query, "bob")), "another team sees the upload")
+    expect(
+        hits.get(f"digest-{run_id}") == "vector", "no hit came from the vectors alone"
+    )
+    expect(
+        not set(documents) & set(search(query, "bob")), "another team sees the upload"
+    )

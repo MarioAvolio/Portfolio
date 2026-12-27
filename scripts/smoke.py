@@ -11,11 +11,13 @@ import sys
 import checks
 
 # Drive docker from the host, so only run when named.
-HOST_ONLY = {"down", "events", "search"}
+HOST_ONLY = {"down", "events", "search", "reviewer_down", "alert"}
 
 
 def main() -> int:
-    found = (m.name for m in pkgutil.iter_modules(checks.__path__) if m.name != "common")
+    found = (
+        m.name for m in pkgutil.iter_modules(checks.__path__) if m.name != "common"
+    )
     # limits empties the admin's rate limit bucket, so nothing may run after it.
     names = sorted(found, key=lambda name: (name == "limits", name))
     parser = argparse.ArgumentParser()

@@ -38,7 +38,15 @@ def run() -> None:
         "team_id": "smoke",
         "payload": {"to": ["alice@example.test"], "subject": subject, "body": "smoke"},
     }
-    command = ["docker", "compose", "--env-file", ".env.example", "exec", "-T", "worker"]
+    command = [
+        "docker",
+        "compose",
+        "--env-file",
+        ".env.example",
+        "exec",
+        "-T",
+        "worker",
+    ]
     command += [".venv/bin/python", "-c", PUBLISH, json.dumps(event), event["type"]]
     subprocess.run(command, cwd=ROOT, check=True, capture_output=True)
     for _ in range(30):

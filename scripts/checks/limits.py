@@ -19,9 +19,14 @@ def run() -> None:
     expect(again.json() == first.json(), "a repeated key did not replay the answer")
 
     job = httpx.post(
-        f"{SERVICES}/deep-research/query", json={"query": "retries"}, headers=alice, timeout=60
+        f"{SERVICES}/deep-research/query",
+        json={"query": "retries"},
+        headers=alice,
+        timeout=60,
     ).json()["data"]["job_id"]
-    other = httpx.get(f"{SERVICES}/deep-research/jobs/{job}", headers=login("bob"), timeout=30)
+    other = httpx.get(
+        f"{SERVICES}/deep-research/jobs/{job}", headers=login("bob"), timeout=30
+    )
     expect(other.status_code == 404, f"another user read the job: {other.status_code}")
 
     admin = login("admin")
