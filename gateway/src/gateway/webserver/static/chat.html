@@ -27,13 +27,6 @@
         <textarea id="message" rows="4" required></textarea>
       </div>
       <div class="field">
-        <label for="engine">Engine</label>
-        <select id="engine">
-          <option value="langgraph">langgraph</option>
-          <option value="maf">maf</option>
-        </select>
-      </div>
-      <div class="field">
         <label for="model">Model</label>
         <select id="model">
           <option value="demo-small">demo-small</option>
@@ -44,6 +37,7 @@
         <button id="send" disabled>Send</button>
       </div>
       <div id="chat-error" class="error" hidden></div>
+      <div id="trail"></div>
       <div id="answer"></div>
       <div id="tools"></div>
       <div id="usage"></div>

@@ -13,6 +13,7 @@ body {
   color: #1a1a1a;
   background: #ffffff;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .skip-link {

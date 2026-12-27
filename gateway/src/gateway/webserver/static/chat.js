@@ -17,7 +17,6 @@ const els = {
   logout: document.getElementById("logout"),
   authStatus: document.getElementById("auth-status"),
   message: document.getElementById("message"),
-  engine: document.getElementById("engine"),
   model: document.getElementById("model"),
   send: document.getElementById("send"),
   chatError: document.getElementById("chat-error"),
@@ -25,6 +24,7 @@ const els = {
   tools: document.getElementById("tools"),
   usage: document.getElementById("usage"),
   trace: document.getElementById("trace"),
+  trail: document.getElementById("trail"),
   document: document.getElementById("document"),
   upload: document.getElementById("upload"),
   uploadError: document.getElementById("upload-error"),
@@ -209,6 +209,7 @@ function clearSensitive() {
   els.tools.textContent = "";
   els.usage.textContent = "";
   els.trace.textContent = "";
+  els.trail.textContent = "";
   els.uploadOk.textContent = "";
   els.usageView.textContent = "";
   clearPanel(els.chatError);
@@ -308,6 +309,56 @@ function renderTools(calls) {
   els.tools.appendChild(list);
 }
 
+function renderTrail(data) {
+  els.trail.textContent = "";
+  const outcome = data && data.outcome;
+  const trail = Array.isArray(data && data.trail) ? data.trail : [];
+  const citations = Array.isArray(data && data.citations) ? data.citations : [];
+  if (outcome === undefined && trail.length === 0 && citations.length === 0) {
+    return;
+  }
+  if (outcome !== undefined) {
+    const line = document.createElement("div");
+    line.textContent = `Outcome: ${outcome}`;
+    els.trail.appendChild(line);
+  }
+  if (trail.length > 0) {
+    const heading = document.createElement("h3");
+    heading.textContent = "Steps";
+    els.trail.appendChild(heading);
+    const list = document.createElement("ol");
+    for (const step of trail) {
+      const item = document.createElement("li");
+      const fields = [
+        `agent: ${step && step.agent !== undefined ? step.agent : "-"}`,
+        `framework: ${step && step.framework !== undefined ? step.framework : "-"}`,
+        `status: ${step && step.status !== undefined ? step.status : "-"}`,
+        `summary: ${step && step.summary !== undefined ? step.summary : "-"}`,
+        `ms: ${step && step.ms !== undefined ? step.ms : "-"}`,
+      ];
+      for (const text of fields) {
+        const div = document.createElement("div");
+        div.textContent = text;
+        item.appendChild(div);
+      }
+      list.appendChild(item);
+    }
+    els.trail.appendChild(list);
+  }
+  if (citations.length > 0) {
+    const heading = document.createElement("h3");
+    heading.textContent = "Citations";
+    els.trail.appendChild(heading);
+    const list = document.createElement("ul");
+    for (const id of citations) {
+      const item = document.createElement("li");
+      item.textContent = id;
+      list.appendChild(item);
+    }
+    els.trail.appendChild(list);
+  }
+}
+
 function renderUsage(usage) {
   els.usage.textContent = "";
   if (!usage) {
@@ -358,10 +409,10 @@ async function sendChat() {
   els.tools.textContent = "";
   els.usage.textContent = "";
   els.trace.textContent = "";
+  els.trail.textContent = "";
 
   const body = {
     message: els.message.value,
-    engine: els.engine.value,
     model: els.model.value,
   };
   const payload = JSON.stringify(body);
@@ -385,6 +436,7 @@ async function sendChat() {
       renderTools(data.tool_calls);
       renderUsage(data.usage);
       renderTrace(data.trace_id);
+      renderTrail(data);
     } else if (response.ok) {
       errorPanel(els.chatError, "Request failed", "Incomplete response. Send again to retry safely.");
     } else {
