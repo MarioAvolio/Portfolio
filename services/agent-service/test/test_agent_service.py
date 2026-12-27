@@ -1,5 +1,6 @@
 """One chat turn: reserve, run the graph against the fake model, commit what was used."""
 
+import asyncio
 import json
 from collections.abc import Iterator
 from typing import Any
@@ -10,7 +11,6 @@ from fastapi.testclient import TestClient
 from platform_common.auth import Principal
 from platform_common.errors import ApiError
 
-from agent_service import graph, maf
 from agent_service.budget import MAX_CALLS, BudgetTransport, Meter, cost
 from agent_service.chats import Chat
 from agent_service.fake_llm import fake_app
@@ -109,11 +109,29 @@ class FakePlatform:
         return [path for path, _, _ in self.seen if path != "/token"]
 
 
-def build(platform: FakePlatform, tools: FakeTools) -> TestClient:
+class FakeSpecialists:
+    """Scripted replies instead of the three A2A services."""
+
+    async def ask(self, name: str, payload: dict, deadline: float) -> dict:
+        if name == "researcher":
+            return {"evidence": [{"id": "orion-release", "content": "Freeze the branch first."}]}
+        if name == "knowledge":
+            return {"answer": "Cite every id."}
+        return {"approved": True, "reasons": []}
+
+
+def build(platform: FakePlatform, tools: FakeTools, specialists: Any = None) -> TestClient:
     client = PlatformClient(
         "http://platform", "http://kc/token", "agent-service", "s", httpx.MockTransport(platform)
     )
-    app = create_app(verifier=FakeVerifier(), platform=client, tools=tools, chats=MemoryChats())
+    factory = specialists or (lambda user_token, llm_key: FakeSpecialists())
+    app = create_app(
+        verifier=FakeVerifier(),
+        platform=client,
+        tools=tools,
+        chats=MemoryChats(),
+        specialists=factory,
+    )
     return TestClient(app)
 
 
@@ -132,33 +150,64 @@ def chat(client: TestClient, **extra: Any) -> httpx.Response:
     return client.post("/api/chat", json={"message": "release steps?", **extra}, headers=headers)
 
 
-@pytest.mark.parametrize("engine", ["langgraph", "maf"])
-def test_turn_uses_the_tool_and_commits_real_usage(
-    client: TestClient, platform: FakePlatform, engine: str
+def test_turn_runs_the_team_and_commits_real_usage(
+    client: TestClient, platform: FakePlatform
 ) -> None:
-    response = chat(client, engine=engine)
+    response = chat(client)
     assert response.status_code == 200, response.text
     body = response.json()
     assert "Freeze the branch first." in body["answer"]
-    assert body["tool_calls"][0]["name"] == "search_documents"
-    assert body["tool_calls"][0]["args"] == {"query": "release steps?"}
+    assert (body["outcome"], body["citations"]) == ("answered", ["orion-release"])
+    agents = [step["agent"] for step in body["trail"]]
+    assert agents == ["router", "researcher", "knowledge", "writer", "reviewer"]
     assert body["usage"]["input_tokens"] > 0 and body["usage"]["cost"] > 0
     assert len(body["trace_id"]) == 32
     assert platform.paths() == ["/internal/reservations", "/internal/reservations/r1/commit"]
+    assert platform.seen[-2][1]["max_output_tokens"] == 512 * MAX_CALLS
     headers = platform.seen[-1][2]
     assert headers["authorization"] == "Bearer svc"
     assert "x-user-token" not in headers  # settlement outlives the user's token
     assert platform.seen[-2][2]["x-user-token"] == "alice|chat:use"
 
 
-def test_auth_and_engine_are_checked_before_any_spend(
-    client: TestClient, platform: FakePlatform
-) -> None:
+def test_auth_is_checked_before_any_spend(client: TestClient, platform: FakePlatform) -> None:
     assert client.post("/api/chat", json={"message": "hi"}).status_code == 401
     scoped = {"Authorization": "Bearer alice|usage:read"}
     assert client.post("/api/chat", json={"message": "hi"}, headers=scoped).status_code == 403
-    assert chat(client, engine="nope").status_code == 422
     assert platform.seen == []
+
+
+def test_specialist_calls_spend_the_turn_budget_and_the_key_dies() -> None:
+    keys: list[str] = []
+    seen: list[dict] = []
+    platform = FakePlatform()
+
+    class Spending(FakeSpecialists):
+        async def ask(self, name: str, payload: dict, deadline: float) -> dict:
+            if name == "researcher":
+                seen.append(await call_gate(keys[0]))
+            return await super().ask(name, payload, deadline)
+
+    def factory(user_token: str, llm_key: str) -> Spending:
+        keys.append(llm_key)
+        return Spending()
+
+    client = build(platform, FakeTools(), factory)
+
+    async def call_gate(key: str) -> dict:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://agent") as http:
+            reply = await http.post(
+                "/internal/llm/v1/chat/completions",
+                json={"model": "demo-small", "messages": [{"role": "user", "content": "a b c"}]},
+                headers={"Authorization": f"Bearer {key}"},
+            )
+        return {"status": reply.status_code} | reply.json()
+
+    body = chat(client).json()
+    assert seen[0]["status"] == 200
+    assert body["usage"]["input_tokens"] > seen[0]["usage"]["prompt_tokens"]
+    assert asyncio.run(call_gate(keys[0]))["status"] == 401
 
 
 def test_budget_refusal_reaches_the_caller() -> None:
@@ -174,7 +223,11 @@ def test_closed_reservation_is_not_run_again() -> None:
 
 def test_failure_before_any_model_call_releases() -> None:
     platform = FakePlatform()
-    assert chat(build(platform, FakeTools(fail=True))).status_code == 503
+
+    def down(user_token: str, llm_key: str) -> None:
+        raise ApiError(503, "service_unavailable", "Specialists unreachable.")
+
+    assert chat(build(platform, FakeTools(), down)).status_code == 503
     assert platform.paths()[-1] == "/internal/reservations/r1/release"
 
 
@@ -229,6 +282,9 @@ async def test_malformed_usage_keeps_the_bound_and_closing_reaches_inner(bad: ob
     assert closed == [True]
 
 
+MAIL = "send email to alice@example.test: ship it"
+
+
 def keyed(client: TestClient, key: str = "k1", message: str = "release steps?") -> httpx.Response:
     headers = {"Authorization": "Bearer alice|chat:use", "Idempotency-Key": key}
     return client.post("/api/chat", json={"message": message}, headers=headers)
@@ -262,13 +318,13 @@ def test_a_retry_after_a_lost_settlement_finishes_it(late_commit: int) -> None:
 def test_running_and_failed_keys_are_not_run_again() -> None:
     platform = FakePlatform()
     client = build(platform, FakeTools(fail=True))
-    assert keyed(client).status_code == 503
-    again = keyed(client)
+    assert keyed(client, message=MAIL).status_code == 503
+    again = keyed(client, message=MAIL)
     assert again.json()["error"]["code"] == "request_failed"
     client.app.state.chats.rows["alice", "k1"].state = "running"  # type: ignore[attr-defined]
-    assert keyed(client).json()["error"]["code"] == "in_progress"
+    assert keyed(client, message=MAIL).json()["error"]["code"] == "in_progress"
     client.app.state.chats.rows["alice", "k1"].overdue = True  # type: ignore[attr-defined]
-    assert keyed(client).json()["error"]["code"] == "request_failed"
+    assert keyed(client, message=MAIL).json()["error"]["code"] == "request_failed"
     assert platform.paths().count("/internal/reservations") == 1
 
 
@@ -290,24 +346,21 @@ class MailTools(FakeTools):
         return "[Email queued for alice@example.test.]"
 
 
-@pytest.mark.parametrize("engine", ["langgraph", "maf"])
-def test_an_email_request_uses_the_email_tool(engine: str, platform: FakePlatform) -> None:
+def test_an_email_request_uses_the_email_tool(platform: FakePlatform) -> None:
     tools = MailTools()
-    response = chat(
-        build(platform, tools), message="send email to alice@example.test: ship it", engine=engine
-    )
+    response = chat(build(platform, tools), message=MAIL)
     assert response.json()["answer"] == "Email queued for alice@example.test."
+    assert [c["name"] for c in response.json()["tool_calls"]] == ["send_email"]
     assert [(c[0], c[1]["body"]) for c in tools.calls] == [("send_email", "ship it")]
 
 
-@pytest.mark.parametrize("engine", ["langgraph", "maf"])
-def test_a_tool_failure_after_a_model_call_charges_it_and_frees_the_rest(engine: str) -> None:
-    class Broken(FakeTools):
+def test_a_tool_failure_after_a_model_call_charges_it_and_frees_the_rest() -> None:
+    class Broken(MailTools):
         async def call(self, name: str, args: dict, token: str) -> str:
             raise ApiError(503, "service_unavailable", "Tool server unreachable.")
 
     platform = FakePlatform()
-    assert chat(build(platform, Broken()), engine=engine).status_code == 503
+    assert chat(build(platform, Broken()), message=MAIL).status_code == 503
     assert platform.paths()[-1] == "/internal/reservations/r1/commit"
     assert platform.seen[-1][1]["input_tokens"] > 0
 
@@ -319,11 +372,6 @@ def test_a_long_tool_result_is_cut_but_stays_valid_json(hits: int) -> None:
     assert len(cut) <= 2000
     assert json.loads(cut)[0]["doc_id"] == "d0" and json.loads(cut)[0]["content"]
     assert clip_result("Tool failed: " + "y" * 3000, 2000).startswith("Tool failed")
-
-
-@pytest.mark.parametrize("engine", [graph, maf])
-def test_both_engines_share_the_cut(engine: Any) -> None:
-    assert engine.clip_result is clip_result
 
 
 def test_clip_result_cuts_nested_values_and_stops_on_tiny_limit() -> None:

@@ -4,10 +4,11 @@ import asyncio
 import hashlib
 import logging
 import os
+import time
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Annotated, Any, Literal
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
+from typing import Annotated, Any
 
 import asyncpg
 import httpx
@@ -18,12 +19,13 @@ from platform_common.auth import AuthSettings, Principal, Verifier, require_scop
 from platform_common.errors import ApiError, install_error_handlers
 from pydantic import BaseModel, Field
 
-from agent_service.budget import BudgetTransport, Meter
+from agent_service import guard
+from agent_service.budget import MAX_CALLS, Meter
 from agent_service.chats import Chat, PgChats
 from agent_service.fake_llm import fake_app
-from agent_service.graph import run_turn as run_turn_langgraph
-from agent_service.maf import run_turn as run_turn_maf
+from agent_service.llm_gate import LlmGate
 from agent_service.platform import PlatformClient
+from agent_service.team import A2ASpecialists, Llm, Specialists, run_team
 from agent_service.tools import McpTools
 
 logger = logging.getLogger("agent_service")
@@ -33,11 +35,12 @@ MAX_OUTPUT_PER_CALL = 512
 TURN_SECONDS = 60
 # Past this the earlier runner is gone and its hold is left to the expiry sweeper.
 CLAIM_SECONDS = TURN_SECONDS + 30
+# Kept out of the agents' deadline so the turn can still be settled.
+SETTLE_SECONDS = 5
 
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
-    engine: Literal["langgraph", "maf"] = "langgraph"
     model: str = Field(default="demo-small", max_length=100)
 
 
@@ -70,7 +73,11 @@ async def _replay(ledger: Any, chats: Any, sub: str, key: str, earlier: Chat) ->
 
 
 def create_app(
-    verifier: Any = None, platform: Any = None, tools: Any = None, chats: Any = None
+    verifier: Any = None,
+    platform: Any = None,
+    tools: Any = None,
+    chats: Any = None,
+    specialists: Callable[[str, str], Specialists] | None = None,
 ) -> FastAPI:
     """Builds the app; dependencies are injectable for tests."""
     checker = verifier or Verifier(AuthSettings.from_env())
@@ -82,6 +89,30 @@ def create_app(
     )
     toolbox = tools or McpTools(os.environ["TOOL_SERVER_URL"])
     llm_url = os.environ.get("LLM_BASE_URL", "")
+    gate = LlmGate(
+        llm_url or "http://fake-llm/v1",
+        lambda: httpx.AsyncHTTPTransport() if llm_url else httpx.ASGITransport(app=fake_app),
+    )
+
+    delegation: PlatformClient | None = None
+    if specialists is None and platform is None:
+        # A second client of the same kind: it only ever asks for the delegation token.
+        delegation = PlatformClient(
+            os.environ["PLATFORM_API_URL"],
+            os.environ["TOKEN_URL"],
+            "agent-delegation",
+            os.environ["DELEGATION_CLIENT_SECRET"],
+        )
+    urls = {
+        name: os.environ.get(f"{name.upper()}_URL", f"http://{name}:8000/a2a")
+        for name in ("researcher", "knowledge", "reviewer")
+    }
+
+    def remote(user_token: str, llm_key: str) -> Specialists:
+        assert delegation is not None  # nosec B101
+        return A2ASpecialists(urls, delegation.token, user_token, llm_key)
+
+    team_of = specialists or remote
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -97,11 +128,14 @@ def create_app(
                 await app.state.chats.migrate()
                 yield
         await ledger.aclose()
+        if delegation is not None:
+            await delegation.aclose()
 
     app = FastAPI(title="agent-service", lifespan=lifespan)
     app.state.verifier = checker
     app.state.chats = chats
     install_error_handlers(app)
+    app.include_router(gate.router)
     telemetry.setup("agent-service", app)
 
     @app.get("/ping")
@@ -118,7 +152,7 @@ def create_app(
                     "idempotency_key": key,
                     "model": body.model,
                     "max_input_tokens": MAX_INPUT_TOKENS,
-                    "max_output_tokens": MAX_OUTPUT_PER_CALL * 4,
+                    "max_output_tokens": MAX_OUTPUT_PER_CALL * MAX_CALLS,
                 },
             )
         except ApiError:
@@ -128,24 +162,38 @@ def create_app(
             await store.failed(user.sub, key)
             raise ApiError(409, "request_failed", "Request already processed; use a new key.")
         rid = held["reservation_id"]
-        meter = Meter(held["amount"], held["input_rate"], held["output_rate"], MAX_OUTPUT_PER_CALL)
-        inner: httpx.AsyncBaseTransport = (
-            httpx.AsyncHTTPTransport() if llm_url else httpx.ASGITransport(app=fake_app)
+        meter = Meter(
+            held["amount"],
+            held["input_rate"],
+            held["output_rate"],
+            MAX_OUTPUT_PER_CALL,
+            max_input=MAX_INPUT_TOKENS,
         )
-        runner = {
-            "langgraph": run_turn_langgraph,
-            "maf": run_turn_maf,
-        }[body.engine]
+        llm_key = gate.open(meter, body.model)
         try:
-            async with asyncio.timeout(TURN_SECONDS):
-                answer, calls = await runner(
-                    body.message,
-                    body.model,
-                    toolbox,
-                    user.token,
-                    llm_url or "http://fake-llm/v1",
-                    BudgetTransport(meter, inner),
-                )
+            try:
+                async with asyncio.timeout(TURN_SECONDS):
+                    # The coordinator spends through the same gate as the specialists.
+                    result = await run_team(
+                        body.message,
+                        Llm(
+                            body.model,
+                            "http://agent-service/internal/llm/v1",
+                            llm_key,
+                            httpx.ASGITransport(app=app),
+                        ),
+                        team_of(user.token, llm_key),
+                        toolbox,
+                        user.token,
+                        time.time() + TURN_SECONDS - SETTLE_SECONDS,
+                    )
+            finally:
+                # No late call may be charged after settlement.
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(SETTLE_SECONDS):
+                        await gate.close(llm_key)
+            if meter.refused:
+                raise ApiError(429, "budget_exceeded", "Turn budget exhausted.")
         except Exception as exc:
             # Whatever was spent is charged; a turn that never reached the model is freed.
             await store.failed(user.sub, key)
@@ -159,9 +207,7 @@ def create_app(
                 raise ApiError(429, "budget_exceeded", "Turn budget exhausted.") from exc
             logger.exception("Agent turn failed")
             raise ApiError(502, "agent_failed", "The agent could not complete the turn.") from exc
-        response: dict[str, Any] = {
-            "answer": answer,
-            "tool_calls": calls,
+        response: dict[str, Any] = result | {
             "usage": None,
             "trace_id": _trace_id(),
         }
@@ -176,6 +222,11 @@ def create_app(
         user: Annotated[Principal, Depends(require_scope("chat:use"))],
         idempotency_key: Annotated[str | None, Header(max_length=200)] = None,
     ) -> dict[str, Any]:
+        rule = guard.screen(body.message)
+        if rule:
+            # Never the text: it may be the very secret that was caught.
+            logger.warning("Input blocked rule=%s user=%s trace=%s", rule, user.sub, _trace_id())
+            raise ApiError(400, "input_blocked", guard.REASONS[rule])
         key = idempotency_key or uuid.uuid4().hex
         fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
         earlier = await app.state.chats.claim(user.sub, key, fingerprint, CLAIM_SECONDS)

@@ -26,7 +26,8 @@ class PlatformClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def _service_token(self) -> str:
+    async def token(self) -> str:
+        """Client credentials token, cached until shortly before it expires."""
         if time.monotonic() >= self._expires:
             response = await self._http.post(
                 self._token_url, data={"grant_type": "client_credentials", **self._credentials}
@@ -41,7 +42,7 @@ class PlatformClient:
         self, path: str, body: dict | None = None, user_token: str = ""
     ) -> httpx.Response:
         try:
-            headers = {"Authorization": f"Bearer {await self._service_token()}"}
+            headers = {"Authorization": f"Bearer {await self.token()}"}
             if user_token:
                 headers["X-User-Token"] = user_token
             response = await self._http.post(path, json=body, headers=headers)
