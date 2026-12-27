@@ -73,7 +73,7 @@ def create_app(
         request = ctx.request_context.request
         assert request is not None  # nosec B101
         team_id = await resolve(request.state.principal.token)
-        return await state["backend"].search(team_id, query[:2000])
+        return await state["backend"].search(team_id, query[:4000])
 
     @mcp.tool()
     async def send_email(to: list[str], subject: str, body: str, ctx: Context) -> str:
