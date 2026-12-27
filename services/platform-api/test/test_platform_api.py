@@ -130,6 +130,47 @@ def test_reserve_commit_writes_one_ledger_row(client: TestClient) -> None:
 
 
 @needs_db
+def test_user_budget_alert_crosses_once_per_month(client: TestClient) -> None:
+    """Queue one user email at 80%, with a fresh threshold each month."""
+    sql("UPDATE platform.budget_limit SET amount = 105 WHERE scope = 'user'")
+    query = "SELECT type, team_id, payload FROM platform.outbox ORDER BY occurred_at"
+    usage = {"input_tokens": 112, "output_tokens": 112}
+    first = reserve(client, body(tokens=112))
+    assert first.status_code == 201
+    assert sql(query) == []
+    url = f"/internal/reservations/{first.json()['reservation_id']}/commit"
+    done = client.post(url, json=usage, headers=headers())
+    assert done.status_code == 200
+    assert done.json()["cost"] == 84
+    rows = sql(query)
+    assert [(row["type"], row["team_id"]) for row in rows] == [
+        ("notification.email.requested", TEAM)
+    ]
+    assert json.loads(rows[0]["payload"]) == {
+        "to": ["alice@example.test"],
+        "subject": "Monthly budget alert",
+        "body": "You have used at least 80% of your monthly budget.",
+    }
+
+    assert client.post(url, json=usage, headers=headers()).json() == done.json()
+    assert sql(query) == rows
+    held = reserve(client, body(tokens=1))
+    assert held.status_code == 201
+    url = f"/internal/reservations/{held.json()['reservation_id']}/release"
+    assert client.post(url, headers=headers()).status_code == 204
+    assert sql(query) == rows
+
+    # Age the closed month so the next reservation creates fresh counters.
+    sql("UPDATE platform.counter SET month = (month - interval '1 month')::date")
+    sql("UPDATE platform.reservation SET month = (month - interval '1 month')::date")
+    second = reserve(client, body(tokens=112))
+    assert second.status_code == 201
+    url = f"/internal/reservations/{second.json()['reservation_id']}/commit"
+    assert client.post(url, json=usage, headers=headers()).json() == done.json()
+    assert sql(query) == rows * 2
+
+
+@needs_db
 def test_release_frees_the_quota_and_blocks_commit(client: TestClient) -> None:
     rid = reserve(client, body()).json()["reservation_id"]
     url = f"/internal/reservations/{rid}"

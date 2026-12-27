@@ -346,13 +346,36 @@ class Store:
         await self._move(conn, held, used=charged)
 
     async def _move(self, conn: Any, held: Any, used: int) -> None:
+        """Close the hold's counters and queue any user budget alert."""
         for scope, column in (("bu", "bu_id"), ("team", "team_id"), ("user", "user_id")):
-            await conn.execute(
+            query = (
                 "UPDATE counter SET reserved = reserved - $4, used = used + $5 "
-                "WHERE scope = $1 AND scope_id = $2 AND month = $3",
-                scope,
-                held[column],
-                held["month"],
-                held["amount"],
-                used,
+                "WHERE scope = $1 AND scope_id = $2 AND month = $3"
             )
+            args = (scope, held[column], held["month"], held["amount"], used)
+            if scope != "user":
+                await conn.execute(query, *args)
+                continue
+
+            # Use the updated row to detect the crossing even with concurrent charges.
+            new_used: int | None = await conn.fetchval(query + " RETURNING used", *args)
+            if new_used is None or used == 0:
+                continue
+            budget = await conn.fetchrow(
+                "SELECT l.amount, u.email FROM budget_limit l "
+                "JOIN app_user u ON u.id = l.scope_id WHERE l.scope = 'user' AND u.id = $1",
+                held["user_id"],
+            )
+            if budget is not None and (new_used - used) * 100 < budget["amount"] * 80 <= (
+                new_used * 100
+            ):
+                await emit(
+                    conn,
+                    "notification.email.requested",
+                    str(held["team_id"]),
+                    {
+                        "to": [budget["email"]],
+                        "subject": "Monthly budget alert",
+                        "body": "You have used at least 80% of your monthly budget.",
+                    },
+                )
