@@ -20,6 +20,9 @@ def run() -> None:
     admin = login("admin")
     url = f"{GATEWAY}/api/usage/me"
     # In parallel: a slow runner sending one by one never outpaces the refill.
-    with httpx.Client(headers=admin, timeout=30) as client, ThreadPoolExecutor(20) as pool:
+    with (
+        httpx.Client(headers=admin, timeout=30) as client,
+        ThreadPoolExecutor(20) as pool,
+    ):
         codes = list(pool.map(lambda _: client.get(url).status_code, range(150)))
     expect(429 in codes, "a burst of 150 calls was never rate limited")
