@@ -36,7 +36,9 @@ token = httpx.post(url, data=data, headers={"Host": "127.0.0.1:8080"}, timeout=6
 auth = {"Authorization": "Bearer " + token.raise_for_status().json()["access_token"]}
 body = {"message": "What is on the release checklist?"}
 reply = httpx.post("http://127.0.0.1:8000/api/chat", json=body, headers=auth, timeout=90)
-print(reply.raise_for_status().json()["outcome"])
+data = reply.raise_for_status().json()
+ok = data["outcome"] == "answered"
+print(data["outcome"] if ok else f"{data['outcome']} {data['trail']}")
 """
 
 # Exit status 0 means the container could not reach the outside.
@@ -121,7 +123,7 @@ def prove(clone: Path, profile: str) -> None:
         print(
             f"[{profile}] peak total during a turn: {total / 1024:.2f} GiB, {len(peak)} containers"
         )
-        if outcomes[-1] != "answered":
+        if any(outcome != "answered" for outcome in outcomes):
             raise RuntimeError(f"{profile}: the team turn did not answer")
     finally:
         run(*compose, "down", "-v", "--remove-orphans", cwd=clone)

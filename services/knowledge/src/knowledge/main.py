@@ -23,7 +23,7 @@ from pydantic import SecretStr
 _ASSETS = Path(__file__).parent / "assets"
 _GUIDELINES = "guidelines"
 _TOP_K = 3
-_MAX_QUESTION_CHARS = 2000
+_MAX_QUESTION_CHARS = 4000
 _CARD_DESCRIPTION = "Answers from packaged Markdown with LangChain retrieval."
 _DEFAULT_CARD_URL = "http://knowledge:8000/a2a"
 
@@ -91,7 +91,7 @@ async def _handler(call: Call, base_url: str) -> str:
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model is required")
     if not isinstance(question, str) or len(question) > _MAX_QUESTION_CHARS:
-        raise ValueError("question must be a string of at most 2000 characters")
+        raise ValueError("question must be a string of at most 4000 characters")
     if mode not in _STORES:
         raise ValueError(f"unknown mode: {mode!r}")
 

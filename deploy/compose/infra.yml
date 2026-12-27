@@ -48,6 +48,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 40
+    volumes:
+      - neo4jdata:/data
     mem_limit: 1200m
 
   keycloak:
@@ -110,6 +112,7 @@ services:
 
 volumes:
   pgdata:
+  neo4jdata:
 
 networks:
   default:

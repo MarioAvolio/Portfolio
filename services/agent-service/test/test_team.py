@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from agent_service.fake_llm import fake_app
-from agent_service.team import ABSTAIN, Llm, run_team
+from agent_service.team import _CITATION, ABSTAIN, Llm, run_team
 from agent_service.tools import ToolSpec
 
 
@@ -278,3 +278,7 @@ async def test_cancellation_propagates() -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+def test_entity_markup_is_not_a_citation() -> None:
+    assert _CITATION.findall("[[Beacon]] restarts on Fridays [ops.md]") == ["ops.md"]

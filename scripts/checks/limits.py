@@ -1,6 +1,7 @@
 """Idempotent chat and the per-user rate limit."""
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -18,6 +19,7 @@ def run() -> None:
 
     admin = login("admin")
     url = f"{GATEWAY}/api/usage/me"
-    with httpx.Client(headers=admin, timeout=30) as client:
-        codes = [client.get(url).status_code for _ in range(75)]
-    expect(429 in codes, "75 calls in a row were never rate limited")
+    # In parallel: a slow runner sending one by one never outpaces the refill.
+    with httpx.Client(headers=admin, timeout=30) as client, ThreadPoolExecutor(20) as pool:
+        codes = list(pool.map(lambda _: client.get(url).status_code, range(150)))
+    expect(429 in codes, "a burst of 150 calls was never rate limited")

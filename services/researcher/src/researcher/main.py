@@ -21,7 +21,7 @@ from platform_common import a2a, telemetry
 from platform_common.auth import AuthSettings, Verifier
 
 _PROMPT = "ROLE: researcher\nSearch the team documents for evidence about the question."
-_MAX_QUESTION_CHARS = 2000
+_MAX_QUESTION_CHARS = 4000
 _MAX_ITEMS = 5
 _MAX_CONTENT_CHARS = 500
 
@@ -66,6 +66,8 @@ async def _handler(call: a2a.Call, llm_url: str, tool_url: str) -> str:
         raise ValueError("question is required and limited in length")
     server = MCPServerStreamableHttp(
         params={"url": tool_url, "headers": {"Authorization": f"Bearer {call.user.token}"}},
+        # The default 5s is shorter than a cold graph query and ends the turn with no evidence.
+        client_session_timeout_seconds=20,
         tool_filter=create_static_tool_filter(allowed_tool_names=["search_documents"]),
     )
     async with (

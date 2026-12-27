@@ -20,7 +20,8 @@ from agent_service.tools import ToolSpec, clip_result
 
 ABSTAIN = "I cannot answer from the available documents."
 _ROUTER = 'ROLE: router\nReply with JSON {"route": "author"|"email"|"team"}.'
-_CITATION = re.compile(r"\[([^\[\]\r\n]+)\]")
+# [[name]] is entity markup inside documents, not a citation.
+_CITATION = re.compile(r"(?<!\[)\[([^\[\]\r\n]+)\](?!\])")
 _TEAM_STEPS = {
     "researcher": "OpenAI Agents SDK",
     "knowledge": "LangChain",

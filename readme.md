@@ -111,12 +111,12 @@ traces: http://127.0.0.1:16686. A plain page at http://127.0.0.1:8000/ui/ calls 
 
 ## Measured memory
 
-Peak during a chat turn, clean clone, no egress (`scripts/offline_proof.py`):
+Sum of `docker stats` over all containers, peak while chat turns run:
 
-| Profile | Containers | RAM |
-|---|---|---|
-| Lite | @LN@ | @LG@ GiB |
-| Full | @FN@ | @FG@ GiB |
+| Profile | Containers | RAM | How it was measured |
+|---|---|---|---|
+| Lite | 13 | 1.97 GiB | clean clone, no egress (`scripts/offline_proof.py`) |
+| Full | 14 | 2.88 GiB | running stack, network not blocked |
 
 ## Substitutes and limitations
 
